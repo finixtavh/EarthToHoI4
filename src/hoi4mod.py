@@ -127,7 +127,7 @@ VP_BY_CLASS = {1: 50, 2: 20, 3: 10, 4: 5, 5: 3}  # City tab class -> VPs (user),
 
 LAND, SEA, LAKE = 0, 1, 2
 LAND_LEVEL = 96   # heightmap grey: positions on land need at least this (sea level 9.5 = 95; coast pixels 94)
-MIN_MANPOWER = 1000  # every state (vanilla's impassable ones have thousands)
+MIN_MANPOWER = 1  # allow low-population states (e.g. Antarctic research bases)
 GOOD_SCORE = 18   # Geo.score of a pixel on land and >= 2 px inside its province
 
 
@@ -1311,7 +1311,7 @@ def build_mod(src, settings, out, game=None, progress=lambda msg: None):
         s = state_of.get(p)
         if s is None or s["impassable"]:
             continue
-        val = VP_BY_CLASS.get(int(c.get("class") or 9), 1)
+        val = 1 if c.get("base_type") else VP_BY_CLASS.get(int(c.get("class") or 9), 1)
         if c.get("feature_code") == "PPLC":
             capital_city.setdefault(s["owner"], (int(c.get("population") or 0), s, p))
         nm = c.get("label") or c.get("endonym") or c.get("name")
@@ -1409,6 +1409,8 @@ DATA_CREDITS = (
     ("Copernicus Global Land Cover (CGLS-LC100)", "terrain, forests", "https://land.copernicus.eu/global/products/lc",
      "free and open, with attribution (Copernicus Service information)"),
     ("GeoNames", "cities, victory points, city names", "https://www.geonames.org", "CC BY 4.0"),
+    ("COMNAP / Polar Geospatial Center", "Antarctic research bases",
+     "https://github.com/PolarGeospatialCenter/comnap-antarctic-facilities", "CC BY 4.0"),
     ("Marine Regions: World EEZ v12", "maritime zones, sea strategic regions", "https://www.marineregions.org",
      "CC BY 4.0"),
     ("JRC Global Human Settlement Layer (GHS-POP, GHS-DUC)", "population, manpower, density",

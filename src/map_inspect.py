@@ -155,8 +155,10 @@ def cities(report):
         if i == len(rows):
             return None
         city = rows[i]
+        base_label = {"permanent": "Permanent base", "temporary": "Temporary / seasonal base"}.get(city.get("base_type"))
         return info(city.get("label") or city["name"], Country=city["country"],
-                    Population=city["population"], **{"City class": city["class"], "GeoNames ID": city["geoname_id"]})
+                    Population=city["population"], Type=base_label,
+                    **{"City class": city["class"], "GeoNames ID": city["geoname_id"]})
 
     return sample
 

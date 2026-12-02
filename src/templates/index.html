@@ -1364,6 +1364,13 @@
       <label for="ctMinPop">Never show cities under (inhabitants)</label>
       <input type="number" id="ctMinPop" min="0" step="1000">
 
+      <label for="ctAntarcticBases">Antarctic research bases</label>
+      <select id="ctAntarcticBases">
+        <option value="all">Permanent and temporary bases</option>
+        <option value="permanent">Permanent bases only</option>
+        <option value="none">None</option>
+      </select>
+
       <label for="ctMinDist">Minimum distance between cities (px)</label>
       <input type="number" id="ctMinDist" min="0" max="500" step="1">
       <div class="hint">A city closer than this to a larger shown one is skipped and the next takes its place. Cities across the sea never block each other. 0 = off.</div>
@@ -1797,7 +1804,7 @@ const ctFields = { target: document.getElementById('ctTarget'), min_population: 
                    by_region: document.getElementById('ctByRegion'), urban_areas: document.getElementById('ctUrban'),
                    labels: document.getElementById('ctLabels'), name_set: document.getElementById('ctNameSet'),
                    name_lang: document.getElementById('ctNameLang'), ascii_only: document.getElementById('ctAscii'),
-                   label_px: document.getElementById('ctLabelPx') };
+                   label_px: document.getElementById('ctLabelPx'), antarctic_bases: document.getElementById('ctAntarcticBases') };
 const ctRenderBtn = document.getElementById('ctRender');
 const ctError = document.getElementById('ctError');
 const ctMeta = document.getElementById('ctMeta');

@@ -228,6 +228,17 @@ DOWNLOAD_RESOURCES = [
             {"label": "Country info", "url": "https://download.geonames.org/export/dump/countryInfo.txt"},
         ],
     },
+    {
+        "id": "antarctic_bases",
+        "title": "Antarctic Research Stations (COMNAP / PGC)",
+        "description": "Permanent and seasonal Antarctic research bases with coordinates, operating countries and personnel capacity (CC BY). Built-in catalogue works offline without downloading.",
+        "source_url": "https://github.com/PolarGeospatialCenter/comnap-antarctic-facilities",
+        "files": [
+            {"label": "COMNAP Facilities",
+             "url": "https://raw.githubusercontent.com/PolarGeospatialCenter/comnap-antarctic-facilities/master/dist/csv/comnap-antarctic-facilities.csv",
+             "filename": "comnap_facilities.csv"},
+        ],
+    },
     # Marine Regions (VLIZ) World EEZ v12, CC BY 4.0, straight from their
     # GeoServer WFS as shapefiles (the downloads page needs a form): the
     # 200 NM zones + overlapping claims / joint regimes, and the internal /
@@ -1681,7 +1692,7 @@ def api_rivers_image():
 _city_cache = OrderedDict()
 _CITY_PARAMS = ("target", "counts", "min_population", "classes", "class_method", "star_px", "min_dist_px",
                 "island_px", "dist_exempt_classes", "pop_weight", "isolated_px", "by_region",
-                "urban_areas", "labels", "name_set", "name_lang", "ascii_only", "label_px")
+                "urban_areas", "labels", "name_set", "name_lang", "ascii_only", "label_px", "antarctic_bases")
 
 
 def _cities_from_args():
@@ -1771,7 +1782,7 @@ def api_cities_csv():
         return jsonify({"error": str(e)}), 400
     import csv as _csv
     buf = io.StringIO()
-    cols = ["name", "country", "continent", "class", "population", "feature_code", "lon", "lat", "x", "y",
+    cols = ["name", "country", "continent", "class", "population", "base_type", "feature_code", "lon", "lat", "x", "y",
             "geoname_id", "merged_parts", "own_population", "label", "endonym", "exonym", "alternate_names"]
     wr = _csv.DictWriter(buf, fieldnames=cols, delimiter=";", extrasaction="ignore")
     wr.writeheader()

@@ -95,6 +95,7 @@ from PIL import Image, ImageDraw, ImageFont
 from scipy import ndimage
 from scipy.spatial import cKDTree
 
+import antarctic_bases
 import city_names
 import core
 
@@ -110,6 +111,7 @@ CONTINENTS = [
     ("oc", "Oceania"),
     ("sa", "South America"),
     ("na", "North America"),
+    ("an", "Antarctica"),
 ]
 _CONTINENT_COUNTRIES = {
     "af": "DZ AO BJ BW BF BI CM CV CF TD KM CD CG CI DJ EG GQ ER ET GA GM GH GN GW KE LS LR LY MG MW ML MR MU "
@@ -122,6 +124,7 @@ _CONTINENT_COUNTRIES = {
     "sa": "AR BO BR CL CO EC FK GF GY PY PE SR UY VE GS",
     "na": "AI AG AW BS BB BZ BM BQ VG CA KY CR CU CW DM DO SV GL GD GP GT HT HN JM MQ MX MS NI PA PR BL KN LC "
           "MF PM VC SX TT TC US VI",
+    "an": "AQ",
 }
 COUNTRY_CONTINENT = {cc: code for code, ccs in _CONTINENT_COUNTRIES.items() for cc in ccs.split()}
 URALS_LON = 60.0  # Russian cities east of this are Asia
@@ -158,6 +161,7 @@ CITY_DEFAULTS = {
     "ascii_only": False,      # fold accents / special letters
     "label_px": 12,           # text size of the lowest class (higher classes larger)
     "isolated_px": 50,        # a city with no larger one this close is shown beyond the limit (0 = off)
+    "antarctic_bases": "all", # "all" (permanent + temporary), "permanent", "none"
 }
 CITY_LIMITS = {"target": (0, 100_000), "min_population": (0, 100_000_000), "classes": (1, len(CLASS_COLORS)),
                "star_px": (3, 41), "min_dist_px": (0, 500),
@@ -170,7 +174,7 @@ _index_lock = threading.Lock()
 
 
 def available() -> bool:
-    return CITIES_CSV_PATH.exists()
+    return CITIES_CSV_PATH.exists() or antarctic_bases.available()
 
 
 # Merging a city's parts (Paris's arrondissements and quartiers, Warsaw's
@@ -267,30 +271,35 @@ def load_city_index(path: Path = CITIES_CSV_PATH):
     with _index_lock:
         if _index is not None:
             return _index
-        with open(path, encoding="utf-8-sig", newline="") as f:
-            rows = csv.reader(f, delimiter=";")
-            head = next(rows)
-            col = {k: head.index(k) for k in ("geoname_id", "name", "alternate_names", "feature_code",
-                                              "country_code", "population", "coordinates", "admin1_code",
-                                              "admin2_code", "admin3_code", "admin4_code")}
-            recs = []
-            for r in rows:
-                if r[col["feature_code"]] in EXCLUDED_FEATURES:
-                    continue
-                cc = r[col["country_code"]]
-                try:
-                    lat, lon = (float(v) for v in r[col["coordinates"]].split(","))
-                    pop = int(r[col["population"]] or 0)
-                except ValueError:
-                    continue
-                cont = COUNTRY_CONTINENT.get(cc)
-                if cc == "RU" and lon >= URALS_LON:
-                    cont = "as"
-                if cont is None:
-                    continue
-                recs.append((r[col["geoname_id"]], r[col["name"]], r[col["alternate_names"]],
-                             r[col["feature_code"]], cc, cont, pop, lon, lat,
-                             tuple(r[col[f"admin{k}_code"]] for k in range(1, 5))))
+        recs = []
+        if path.exists():
+            with open(path, encoding="utf-8-sig", newline="") as f:
+                rows = csv.reader(f, delimiter=";")
+                head = next(rows)
+                col = {k: head.index(k) for k in ("geoname_id", "name", "alternate_names", "feature_code",
+                                                  "country_code", "population", "coordinates", "admin1_code",
+                                                  "admin2_code", "admin3_code", "admin4_code")}
+                for r in rows:
+                    if r[col["feature_code"]] in EXCLUDED_FEATURES:
+                        continue
+                    cc = r[col["country_code"]]
+                    try:
+                        lat, lon = (float(v) for v in r[col["coordinates"]].split(","))
+                        pop = int(r[col["population"]] or 0)
+                    except ValueError:
+                        continue
+                    cont = COUNTRY_CONTINENT.get(cc)
+                    if cc == "RU" and lon >= URALS_LON:
+                        cont = "as"
+                    if cont is None:
+                        continue
+                    recs.append((r[col["geoname_id"]], r[col["name"]], r[col["alternate_names"]],
+                                 r[col["feature_code"]], cc, cont, pop, lon, lat,
+                                 tuple(r[col[f"admin{k}_code"]] for k in range(1, 5)), ""))
+        for b in antarctic_bases.load_bases("all"):
+            recs.append((b["id"], b["name"], b["alt"], b["feature"], b["country"],
+                         b["continent"], b["population"], b["lon"], b["lat"],
+                         (b["admin1"], "", "", ""), b["base_type"]))
         cols = list(zip(*recs))
         pop = np.array(cols[6], dtype=np.int64)
         lon, lat = np.array(cols[7], dtype=np.float64), np.array(cols[8], dtype=np.float64)
@@ -315,6 +324,7 @@ def load_city_index(path: Path = CITIES_CSV_PATH):
             "lat": lat[keep],
             "parts": parts[keep],
             "admin1": np.array([a[0] for a in cols[9]], dtype=object)[keep],
+            "base_type": np.array(cols[10], dtype=object)[keep],
             "merged": int((~keep).sum()),
         }
         # Most populated first (user): every later step -- selection, the
@@ -356,6 +366,10 @@ def normalize_settings(raw: dict) -> dict:
             s[k] = str(raw[k]).strip().lower()
     if s["name_set"] not in ("endonym", "exonym"):
         raise core.RenderError("Unknown name set (expected 'endonym' or 'exonym')")
+    if raw.get("antarctic_bases"):
+        s["antarctic_bases"] = str(raw["antarctic_bases"]).strip().lower()
+    if s["antarctic_bases"] not in ("all", "permanent", "none"):
+        raise core.RenderError("Unknown antarctic_bases mode (expected 'all', 'permanent' or 'none')")
     if not (s["name_lang"].isalpha() and 2 <= len(s["name_lang"]) <= 3):
         raise core.RenderError("The exonym language must be a 2-3 letter code (en, fr, de, ...)")
     for k, (lo, hi) in CITY_LIMITS.items():
@@ -726,7 +740,15 @@ def render_cities(image: Image.Image, debug, settings=None):
     x, y = func(core._relative_lon(idx["lon"], v["center"]), idx["lat"])
     px, py = (x - v["win_xmin"]) * scale, h - (y - v["win_ymin"]) * scale
     ix, iy = np.floor(px).astype(np.int64), np.floor(py).astype(np.int64)
-    cand = np.flatnonzero((ix >= 0) & (ix < w) & (iy >= 0) & (iy < h) & (idx["population"] >= s["min_population"]))
+    is_base = idx["base_type"] != ""
+    if s["antarctic_bases"] == "none":
+        base_ok = np.zeros(len(is_base), dtype=bool)
+    elif s["antarctic_bases"] == "permanent":
+        base_ok = idx["base_type"] == "permanent"
+    else:
+        base_ok = is_base
+    pop_ok = (idx["population"] >= s["min_population"]) | base_ok
+    cand = np.flatnonzero((ix >= 0) & (ix < w) & (iy >= 0) & (iy < h) & pop_ok)
     ix, iy = ix[cand], iy[cand]
     # On a visible country's land, or moved onto it from up to SNAP_PX away.
     # A city on land a sea level rise drowned is dropped instead: its people
@@ -926,7 +948,11 @@ def render_cities(image: Image.Image, debug, settings=None):
         if not len(sel):
             continue
         pop = idx["population"][sel]
-        cls, bounds = _classes(pop, limits, s["classes"])
+        if info["code"] == "an":
+            cls = np.full(len(sel), s["classes"], dtype=np.int64)
+            _, bounds = _classes(pop, _class_limits(pop, s["classes"], s["class_method"]), s["classes"])
+        else:
+            cls, bounds = _classes(pop, limits, s["classes"])
         nn = _mean_nn(main_pts)
         # min_pop: of the picked cities (island cities may be far smaller)
         info.update(selected=int(len(sel)), min_pop=int(base.min()),
@@ -994,6 +1020,7 @@ def render_cities(image: Image.Image, debug, settings=None):
                                      "lat": float(idx["lat"][j]), "x": int(pts[i, 0]), "y": int(pts[i, 1]),
                                      "merged_parts": int(idx["parts"][j]),
                                      "own_population": int(idx["own_population"][j]),
+                                     "base_type": str(idx["base_type"][j]),
                                      "label": labels[i][0], "endonym": labels[i][1], "exonym": labels[i][2],
                                      "alternate_names": idx["alt"][j]})
     return img, report
