@@ -34,18 +34,18 @@ ENABLED = os.environ.get("MAP_TOOL_NO_RESULT_CACHE", "") == ""
 # stage -> the modules its result depends on (its own code only: upstream
 # stages are covered by their content keys inside this stage's key)
 STAGE_CODE = {
-    "render": ("core.py", "palettes.py", "gmted.py"),   # gmted: the sea level rise reads elevations
+    "render": ("core.py", "palettes.py", "gmted.py", "antarctica.py"),   # gmted: the sea level rise reads elevations
     "recolor": ("core.py", "palettes.py"),   # the render's colours (memory only, see app._render_colored_from_args)
     "eez_zones": ("eez.py", "states.py", "gadm_names.py"),
     "eez_overlay": ("eez.py", "states.py", "gadm_names.py"),
     "rivers": ("core.py", "gmted.py"),                  # the mouths follow the ground
-    "cities": ("cities.py", "city_names.py"),
+    "cities": ("cities.py", "city_names.py", "antarctic_bases.py"),
     "heightmap": ("core.py",),
     "elevation": ("core.py", "gmted.py"),
     "height_levels": ("core.py", "gmted.py"),
     "density": ("density.py",),
     # gadm_names: which GADM field a state's name comes from
-    "states": ("states.py", "population.py", "density.py", "gadm_names.py"),
+    "states": ("states.py", "population.py", "density.py", "gadm_names.py", "cities.py", "antarctic_bases.py", "antarctica.py"),
     "terrain": ("terrain.py", "landcover.py", "core.py", "gmted.py"),
     "colormap": ("colormap.py",),
     "province_eez": ("eez.py", "states.py", "gadm_names.py"),
@@ -191,7 +191,7 @@ def clear():
 
 
 def flush(timeout=60.0):
-    """Wait for pending writes (tests, shutdown)."""
+    """Wait for pending writes (tests, cache clearing, shutdown)."""
     done = threading.Event()
     _writer.submit(done.set)
-    done.wait(timeout)
+    return done.wait(timeout)

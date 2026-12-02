@@ -50,6 +50,7 @@ from scipy import ndimage
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import dijkstra
 
+import antarctica
 import core
 import gadm_names
 
@@ -382,10 +383,10 @@ def _admin1_anchors(states, counts, settings):
 
 
 def _state_populations(state, n_labels: int, view, drowned=None):
-    """Population per state label: GeoNames places (>= 1,000 people, each
-    place's own figure -- a city's districts aren't counted twice) inside
+    """Population per state label: GeoNames places and Antarctic stations
+    (each place's own figure -- a city's districts aren't counted twice) inside
     it; a place just off the state pixels (coast) goes to the nearest state
-    within POP_SNAP_PX. None without the city dataset. Rural people outside
+    within POP_SNAP_PX. Rural people outside
     such places aren't counted. A place on land a sea level rise drowned is
     left out instead of snapped ashore -- its people are lost."""
     try:
@@ -432,7 +433,10 @@ def _populations(state, states, counts, view, lab=None, drowned=None, density_im
     geo = _state_populations(state, len(states), view, drowned)
     rep = {"source": None, "table": 0, "split": 0, "places": 0, "clipped": 0}
     if not population.available():
-        rep["source"] = "GeoNames places >= 1,000 people (download GHS-POP for full figures)" if geo is not None else None
+        if geo is not None:
+            import cities
+            source = "GeoNames places and Antarctic stations" if cities.CITIES_CSV_PATH.exists() else "Antarctic stations only"
+            rep["source"] = source + " (download GHS-POP for full figures)"
         return geo, rep
     # Units reaching the frame (or the sea band along it: the fully water
     # lines at each edge) -- only those are scaled; a unit short of pixels
@@ -484,7 +488,9 @@ def _populations(state, states, counts, view, lab=None, drowned=None, density_im
                 rep["drowned_population"] += float(p0 or 0.0)
                 rep["drowned_units_whole"] = rep.get("drowned_units_whole", 0) + 1
             continue
-        p, src = population.population_of(st["level"], st["tag"], st["gid"])
+        # A claimant's GADM population is its homeland's, not the claim's.
+        p, src = ((None, None) if antarctica.claim_tag(st["gid"])
+                  else population.population_of(st["level"], st["tag"], st["gid"]))
         if p is None:
             pops[k] = geo[k] if geo is not None else 0.0
             rep["places"] += 1
@@ -551,9 +557,10 @@ def _merge_small_states(state, states, counts, pops, threshold, target=None, adm
     anchors = list(admin1) if admin1 is not None else [None] * n
     members = [[k] for k in range(n)]
     rank = (lambda x: (pop[x], size[x], -x)) if pops is not None else (lambda x: (size[x], -x))
+    synthetic = [False] + [bool(antarctica.claim_tag(st["gid"])) for st in states[1:]]
 
     def can_join(a, b):
-        return anchors[a] is None or anchors[b] is None or anchors[a] == anchors[b]
+        return not (synthetic[a] or synthetic[b]) and (anchors[a] is None or anchors[b] is None or anchors[a] == anchors[b])
 
     def join(a, b):
         """Merge a and b; returns the survivor."""
@@ -683,6 +690,9 @@ def choose_levels(countries: Image.Image, debug, settings=None, density_img=None
     func = core.PROJECTIONS[view["projection"]]["func"]
     arr = np.asarray(countries.convert("RGB"))
     code = (arr[..., 0].astype(np.int64) << 16) | (arr[..., 1].astype(np.int64) << 8) | arr[..., 2]
+    claim_ids = debug.get("antarctic_claim_ids")
+    if claim_ids is not None:
+        code[claim_ids > 0] = -1  # assign explicitly, not to the claimant's ordinary ADM subdivisions
     # Colour -> tags (merged autonomous territories share their parent's colour).
     groups = {}
     for t, rgb in debug["country_rgb"].items():
@@ -980,6 +990,29 @@ def render_states(countries: Image.Image, debug, rivers: Image.Image | None = No
 
     report_t["rule2"] = round(time.time() - t0, 2)
 
+    claim_ids = debug.get("antarctic_claim_ids")
+    first_claim = len(states)
+    if claim_ids is not None:
+        for i, sector in enumerate(antarctica.SECTORS, 1):
+            parts = antarctica.state_parts(claim_ids == i)
+            for part, (ys, xs) in enumerate(parts, 1):
+                states.append({"gid": f"{antarctica.CLAIM_PREFIX}{sector.tag}-{part}", "name": sector.name,
+                               "tag": sector.tag, "level": 0})
+                state[ys, xs] = lab[ys, xs] = len(states) - 1
+            if parts:
+                px = sum(len(ys) for ys, _ in parts)
+                c = next((c for c in report_countries if c["tag"] == sector.tag), None)
+                if c:
+                    c["px"] += px
+                else:
+                    report_countries.append({
+                        "tag": sector.tag, "name": antarctica.TERRA_NAME if sector.tag == antarctica.TERRA_TAG
+                        else geoms[sector.tag]["name"], "px": px, "auto_level": 0, "level": 0,
+                        "candidates": [{"level": 0, "n": len(parts), "mean_px": round(px / len(parts)),
+                                        "type": "Antarctic claim"}], "factor": 1.0, "size_factor": 1.0,
+                        "override": False, "merge": False, "antarctic_only": True,
+                    })
+
     # Small states merged into a neighbour.
     counts0 = np.bincount(state.ravel(), minlength=len(states))
     pops, report["population"] = _populations(state, states, counts0, view, lab=lab,
@@ -989,6 +1022,7 @@ def render_states(countries: Image.Image, debug, rivers: Image.Image | None = No
     # per-country override, else the global one) x its density factor x its
     # country's size factor
     merge_base = np.array([0.0] + [float(merge_px_for(s, st["tag"])) for st in states[1:]])
+    merge_base[first_claim:] = 0
     thr = merge_base.copy()
     if density_img is not None or s["country_factors"]:
         if density_img is not None:
@@ -1024,6 +1058,7 @@ def render_states(countries: Image.Image, debug, rivers: Image.Image | None = No
     # stray pieces of states (not GADM exclaves) join their neighbour
     orig = final[lab].astype(np.int32)
     lg = np.array([-1] + [tag_group.get(st["tag"], -1) for st in states[1:]], dtype=np.int32)
+    lg[first_claim:] = -np.arange(2, len(states) - first_claim + 2)
     report["exclave_px_moved"] = _fix_state_exclaves(state, orig, lg, raw=lab)
     if unit_pops is not None and report["exclave_px_moved"]:
         # pieces moved between states: each unit's population follows its pixels

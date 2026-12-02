@@ -35,6 +35,8 @@ import numpy as np
 from PIL import Image
 from scipy import ndimage
 
+import antarctica
+import antarctic_bases
 import pdx
 
 Image.MAX_IMAGE_PIXELS = None
@@ -245,7 +247,7 @@ def name_states(states):
     is what the States tab reports so a map says when that happened.
     """
     import gadm_names
-    owned = [s for s in states if s.get("gid") and not s["impassable"]]
+    owned = [s for s in states if s.get("gid") and not s["impassable"] and not antarctica.claim_tag(s["gid"])]
     levels = sorted({lv for s in owned for lv in range(0, int(s.get("level") or 0) + 1)})
     tables = _gadm_names(levels)
     for s in owned:
@@ -262,7 +264,9 @@ def name_states(states):
 
 def name_regions(regions, state_of, geo):
     """Update names after land ownership changes; retain marine geography."""
-    seen = defaultdict(int)
+    from strategic import region_display_name
+
+    seen = {}
     for g in regions:
         provs = [p for p in g["provinces"] if 0 < p < geo.n]
         area = defaultdict(int)
@@ -277,8 +281,7 @@ def name_regions(regions, state_of, geo):
             name = by_id[max(area, key=area.get)]["name"]
         else:
             name = "Unowned land"
-        seen[name] += 1
-        g["name"] = name if seen[name] == 1 else f"{name} {seen[name]}"
+        g["name"] = region_display_name(name, g["kind"], seen)
 
 
 def normalize_settings(raw):
@@ -1285,7 +1288,8 @@ def build_mod(src, settings, out, game=None, progress=lambda msg: None):
     countries = {}
     for g in gadm_owners:
         tag, vsrc = tagmap[g]
-        countries[g] = {"tag": tag, "vanilla": vsrc, "gadm": g, "name": names.get(g, g),
+        fallback = antarctica.TERRA_NAME if g == antarctica.TERRA_TAG else g
+        countries[g] = {"tag": tag, "vanilla": vsrc, "gadm": g, "name": names.get(g, fallback),
                         "color": colours.get(g, "#808080"), "states": []}
     for s in states:
         if s.get("edge"):
@@ -1345,7 +1349,8 @@ def build_mod(src, settings, out, game=None, progress=lambda msg: None):
         s["main"] = main_province(s)
     for g, c in countries.items():
         cap = capital_city.get(g)
-        cs = cap[1] if cap else max(c["states"], key=lambda s: (s["population"], len(s["provinces"])))
+        cs = cap[1] if cap else max(c["states"], key=lambda s: (
+            not antarctica.claim_tag(s.get("gid")), s["population"], len(s["provinces"])))
         c["capital"] = cs
         c["capital_province"] = cap[2] if cap else cs["main"]
 
@@ -1409,8 +1414,8 @@ DATA_CREDITS = (
     ("Copernicus Global Land Cover (CGLS-LC100)", "terrain, forests", "https://land.copernicus.eu/global/products/lc",
      "free and open, with attribution (Copernicus Service information)"),
     ("GeoNames", "cities, victory points, city names", "https://www.geonames.org", "CC BY 4.0"),
-    ("COMNAP / Polar Geospatial Center", "Antarctic research bases",
-     "https://github.com/PolarGeospatialCenter/comnap-antarctic-facilities", "CC BY 4.0"),
+    ("COMNAP 2024 / Polar Geospatial Center", "optional Antarctic research facilities",
+     antarctic_bases.COMNAP_SOURCE, antarctic_bases.COMNAP_LICENSE),
     ("Marine Regions: World EEZ v12", "maritime zones, sea strategic regions", "https://www.marineregions.org",
      "CC BY 4.0"),
     ("JRC Global Human Settlement Layer (GHS-POP, GHS-DUC)", "population, manpower, density",
@@ -1450,6 +1455,10 @@ def write_about(out, src, settings, countries, report):
         credits.append(("Country flags from flagcdn.com", "country flags", "https://flagcdn.com", "free to use"))
     for name, use, url, lic in credits:
         lines += [f"- {name}", f"    used for: {use}", f"    {url}", f"    licence: {lic}"]
+    if (src.get("meta") or {}).get("antarctic_claims"):
+        lines += ["- Antarctic claim sectors (Australian Antarctic Division and Antarctic Treaty Article IV)",
+                  f"    {antarctica.CLAIMS_URL}", f"    {antarctica.TREATY_URL}",
+                  "    Overlaps use station proximity for gameplay. Terra Nullius is a fictional country."]
     if report.get("fonts"):
         lines += ["- Fonts from the mod Magna Europa: Reloaded (special characters in names)",
                   "    https://steamcommunity.com/sharedfiles/filedetails/?id=" + FONT_MOD_WORKSHOP_ID]
@@ -2649,7 +2658,7 @@ def write_countries(out, countries, van, settings, report):
             if gc:
                 gfx = (gc, g2 or gc.replace("_gfx", "_2d"))
         if gfx is None:
-            cont = "an" if g == "ATA" else "eu" if g in palettes.EUROPE else "af" if g in palettes.AFRICA else \
+            cont = "an" if g in ("ATA", antarctica.TERRA_TAG) else "eu" if g in palettes.EUROPE else "af" if g in palettes.AFRICA else \
                 "me" if g in palettes.MIDDLE_EAST else "as"
             gfx = CONTINENT_GFX[cont]
         c["gfx"] = gfx

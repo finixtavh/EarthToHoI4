@@ -45,8 +45,8 @@ LABELS = {
 
 _lock = threading.Lock()
 _times = None                # {stage: [[megapixels, seconds], ...]}
-_view_mpx = DEFAULT_MPX
-_job = None                  # the stage running now
+_view = threading.local()
+_active_jobs = {}            # thread_id -> active stage dict (supports parallel Generate All)
 _step = 0                    # stages run since the last idle moment
 _last_end = 0.0
 IDLE_RESET_S = 2.0           # steps start again at 1 after this long with nothing running
@@ -72,15 +72,14 @@ def _save():
 
 def set_view_pixels(pixels):
     """The size of the view being worked on: the estimates scale with it."""
-    global _view_mpx
     if pixels:
-        _view_mpx = max(0.1, pixels / 1e6)
+        _view.mpx = max(0.1, pixels / 1e6)
 
 
 def estimate(stage, mpx=None):
     """Seconds this stage is expected to take on a view of `mpx` megapixels
     (None = the current view), or None when there is nothing to go on."""
-    mpx = _view_mpx if mpx is None else mpx
+    mpx = getattr(_view, "mpx", DEFAULT_MPX) if mpx is None else mpx
     samples = _load().get(stage) or []
     rates = [s / m for m, s in samples if m > 0 and s > 0]
     rate = statistics.median(rates) if rates else BASE_RATE.get(stage)
@@ -89,7 +88,8 @@ def estimate(stage, mpx=None):
 
 def record(stage, seconds, mpx=None):
     times = _load()
-    times.setdefault(stage, []).append([round(mpx if mpx is not None else _view_mpx, 3), round(seconds, 3)])
+    times.setdefault(stage, []).append([round(mpx if mpx is not None else getattr(_view, "mpx", DEFAULT_MPX), 3),
+                                       round(seconds, 3)])
     times[stage] = times[stage][-SAMPLES:]
     _save()
 
@@ -102,47 +102,59 @@ class scope:
         self.label = label or LABELS.get(stage, stage.replace("_", " ").capitalize())
 
     def __enter__(self):
-        global _job, _step
+        global _step
+        tid = threading.get_ident()
         with _lock:
-            if time.time() - _last_end > IDLE_RESET_S and _job is None:
+            if time.time() - _last_end > IDLE_RESET_S and not _active_jobs:
                 _step = 0
             _step += 1
-            _job = {"stage": self.stage, "label": self.label, "note": None, "started": time.time(),
-                    "estimate": estimate(self.stage), "mpx": _view_mpx, "step": _step}
+            _active_jobs[tid] = {"stage": self.stage, "label": self.label, "note": None, "started": time.time(),
+                                 "estimate": estimate(self.stage), "step": _step}
         return self
 
     def __exit__(self, *exc):
-        global _job, _last_end
+        global _last_end
+        tid = threading.get_ident()
         with _lock:
-            job = _job
-            _job = None
+            job = _active_jobs.pop(tid, None)
             _last_end = time.time()
-        if job is not None and exc[0] is None:
-            # the size as it is *now*: the render stage only learns the view's
-            # size while it runs (set_view_pixels), so job["mpx"] -- what the
-            # estimate had to be made from -- would file it under the last view's
-            record(self.stage, time.time() - job["started"])
+            if job is not None and exc[0] is None:
+                # A render may learn the size while it runs; use this thread's
+                # view at completion, not another concurrent request's size.
+                record(self.stage, _last_end - job["started"])
         return False
 
 
 def note(message):
     """A line about what the stage is doing now (core's `progress=` callback)."""
+    tid = threading.get_ident()
     with _lock:
-        if _job is not None:
-            _job["note"] = str(message).strip()[:120]
+        job = _active_jobs.get(tid)
+        if job is not None:
+            job["note"] = str(message).strip()[:120]
 
 
 def snapshot():
     """What to show in the bar: None when nothing is being computed."""
     with _lock:
-        job = dict(_job) if _job else None
-    if job is None:
+        jobs = [dict(j) for j in _active_jobs.values()]
+    if not jobs:
         return {"active": False}
-    elapsed = time.time() - job["started"]
-    est = job["estimate"]
-    if est is None or est < MIN_SECONDS:
-        return {"active": True, "label": job["label"], "note": job["note"], "step": job["step"],
+    now = time.time()
+    jobs.sort(key=lambda j: j["step"])
+    label = " + ".join(j["label"] for j in jobs)
+    step = max(j["step"] for j in jobs)
+    notes = [j["note"] for j in jobs if j["note"]]
+    note_txt = notes[-1] if notes else None
+    elapsed = max(now - j["started"] for j in jobs)
+    known = [(now - j["started"], j["estimate"]) for j in jobs
+             if j["estimate"] is not None and j["estimate"] >= MIN_SECONDS]
+    if not known:
+        return {"active": True, "label": label, "note": note_txt, "step": step,
                 "progress": None, "eta_s": None, "elapsed_s": round(elapsed, 1)}
-    return {"active": True, "label": job["label"], "note": job["note"], "step": job["step"],
-            "progress": round(min(0.99, elapsed / est), 3),
-            "eta_s": max(0, round(est - elapsed)), "elapsed_s": round(elapsed, 1)}
+    tot_el = sum(el for el, _ in known)
+    tot_est = sum(est for _, est in known)
+    eta_s = max(0, round(max(est - el for el, est in known)))
+    return {"active": True, "label": label, "note": note_txt, "step": step,
+            "progress": round(min(0.99, tot_el / tot_est), 3),
+            "eta_s": eta_s, "elapsed_s": round(elapsed, 1)}

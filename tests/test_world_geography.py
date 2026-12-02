@@ -49,6 +49,19 @@ class GeographyTests(unittest.TestCase):
         self.assertIn(regions[0]["name"], found[1:])
         self.assertIn(regions[0]["name"], strategic.localisation(regions))
 
+    def test_ocean_sectors_share_a_label_but_keep_distinct_export_ids(self):
+        water_names = ["", "South Pacific Ocean", "South Pacific Ocean", "North Sea", "North Sea"]
+        regions = [{"id": i, "kind": "sea", "provinces": [i]} for i in range(1, len(water_names))]
+        strategic._name_regions(regions, {}, None, {i: i for i in range(1, len(water_names))}, None, water_names)
+        expected = ["South Pacific Ocean", "South Pacific Ocean", "North Sea", "North Sea 2"]
+        self.assertEqual([g["name"] for g in regions], expected)
+        hoi4mod.name_regions(regions, {}, SimpleNamespace(n=len(water_names)))
+        self.assertEqual([g["name"] for g in regions], expected)
+        loc = strategic.localisation(regions)
+        for i in (1, 2):
+            self.assertIn(f'STRATEGICREGION_{i}:0 "South Pacific Ocean"', loc)
+            self.assertIn(f'id={i}\n', strategic.region_file(regions[i - 1]))
+
     def test_polar_cap_fill_at_rotated_meridians(self):
         # GADM-style artificial bottom edge, including exactly half a turn.
         ring = np.array([[-100, -75], [0, -75], [100, -75], [180, -75], [180, -90],

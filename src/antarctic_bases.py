@@ -1,24 +1,38 @@
-"""Free catalogue of permanent and temporary (seasonal) Antarctic research bases.
+"""Permanent and seasonal Antarctic and subantarctic research stations.
 
-Open datasets supported (CC BY / public domain):
-  - Built-in curated catalogue (88 permanent & seasonal stations, offline-ready)
-  - COMNAP Antarctic Facilities Catalogue (Polar Geospatial Center / COMNAP, CC BY):
-    data/cities/comnap_facilities.csv (downloadable from the Download tab)
+  - Built-in curated catalogue (offline fallback; approximate populations)
+  - COMNAP 2024 snapshot hosted by PGC (educational/non-commercial use):
+    data/antarctic_bases/comnap_facilities.csv (Download tab)
   - Optional user override CSV: data/cities/antarctic_bases.csv
 """
 from __future__ import annotations
 
 import csv
+import math
 from pathlib import Path
 
 import core
 
+COMNAP_RESOURCE = "antarctic_bases"
+COMNAP_SOURCE = "https://github.com/PolarGeospatialCenter/comnap-antarctic-facilities"
 COMNAP_CSV_URL = (
     "https://raw.githubusercontent.com/PolarGeospatialCenter/"
-    "comnap-antarctic-facilities/master/dist/csv/comnap-antarctic-facilities.csv"
+    "comnap-antarctic-facilities/v3.5.0/dist/csv/COMNAP_Antarctic_Facilities_Master.csv"
 )
-COMNAP_CSV_PATH = core.DATA_DIR / "cities" / "comnap_facilities.csv"
+COMNAP_CSV_PATH = core.DATA_DIR / COMNAP_RESOURCE / "comnap_facilities.csv"
+LEGACY_COMNAP_CSV = core.DATA_DIR / "cities" / "comnap_facilities.csv"
 CUSTOM_BASES_CSV = core.DATA_DIR / "cities" / "antarctic_bases.csv"
+COMNAP_LICENSE = "Educational and non-commercial use only; cite COMNAP 2024"
+
+_OPERATORS = {
+    "argentina": "AR", "australia": "AU", "belgium": "BE", "brazil": "BR", "bulgaria": "BG",
+    "chile": "CL", "china": "CN", "czech republic": "CZ", "ecuador": "EC", "finland": "FI",
+    "france": "FR", "germany": "DE", "india": "IN", "italy": "IT", "japan": "JP",
+    "netherlands": "NL", "new zealand": "NZ", "norway": "NO", "peru": "PE", "poland": "PL",
+    "republic of belarus": "BY", "republic of korea": "KR", "russia": "RU", "south africa": "ZA",
+    "spain": "ES", "sweden": "SE", "türkiye": "TR", "ukraine": "UA", "united kingdom": "GB",
+    "united states": "US", "uruguay": "UY",
+}
 
 # (id, name, operator_iso2, base_type: "permanent"|"temporary", inhabitants, lat, lon)
 BUILTIN_BASES = [
@@ -38,7 +52,6 @@ BUILTIN_BASES = [
     ("AQ-SMA", "Base San Martín", "AR", "permanent", 20, -68.1300, -67.1014),
     ("AQ-BEL", "Base Belgrano II", "AR", "permanent", 21, -77.8739, -34.6264),
     ("AQ-ROT", "Rothera Research Station", "GB", "permanent", 100, -67.5681, -68.1258),
-    ("AQ-HAL", "Halley VI Research Station", "GB", "permanent", 50, -75.5681, -25.5083),
     ("AQ-KEP", "King Edward Point", "GS", "permanent", 22, -54.2833, -36.4939),
     ("AQ-DAV", "Davis Station", "AU", "permanent", 90, -68.5764, 77.9694),
     ("AQ-CAS", "Casey Station", "AU", "permanent", 90, -66.2822, 110.5281),
@@ -66,9 +79,10 @@ BUILTIN_BASES = [
     ("AQ-VER", "Akademik Vernadsky Station", "UA", "permanent", 24, -65.2458, -64.2575),
     ("AQ-ARC", "Henryk Arctowski Polish Antarctic Station", "PL", "permanent", 40, -62.1600, -58.4731),
     ("AQ-ART", "Base Científica Antártica Artigas", "UY", "permanent", 25, -62.1844, -58.9039),
-    ("AQ-MZU", "Mario Zucchelli Station", "IT", "permanent", 80, -74.6944, 164.1150),
 
     # --- Temporary / seasonal bases (summer-only) ---
+    ("AQ-HAL", "Halley VI Research Station", "GB", "temporary", 50, -75.5681, -25.5083),
+    ("AQ-MZU", "Mario Zucchelli Station", "IT", "temporary", 80, -74.6944, 164.1150),
     ("AQ-UGR", "Union Glacier Camp", "CL", "temporary", 50, -79.7667, -82.8667),
     ("AQ-YEL", "Sub-base Yelcho", "CL", "temporary", 28, -64.8758, -63.5836),
     ("AQ-GON", "Base Gabriel González Videla", "CL", "temporary", 15, -64.8239, -62.8575),
@@ -114,46 +128,61 @@ BUILTIN_BASES = [
 ]
 
 
-def available() -> bool:
-    return True
+def source_paths():
+    return CUSTOM_BASES_CSV, COMNAP_CSV_PATH, LEGACY_COMNAP_CSV
 
 
-def _parse_comnap_csv(path: Path) -> list[dict]:
-    """Parse COMNAP / PGC open facilities CSV if downloaded."""
+def _parse_csv(path: Path, custom=False) -> list[dict]:
+    """Read the pinned COMNAP schema, legacy aliases, or a user override."""
     rows = []
-    with open(path, encoding="utf-8-sig", newline="") as f:
-        reader = csv.DictReader(f)
+    with path.open(encoding="utf-8-sig", newline="") as f:
+        header = f.readline()
+        f.seek(0)
+        reader = csv.DictReader(f, delimiter=";" if custom and ";" in header else ",")
+        seen = set()
         for i, r in enumerate(reader, 1):
-            name = (r.get("name_eng") or r.get("name") or r.get("facility_name") or "").strip()
-            if not name:
+            row = {k.strip().casefold(): (v or "").strip() for k, v in r.items() if k is not None}
+
+            def get(*keys):
+                return next((row[k] for k in keys if row.get(k)), "")
+
+            name = get("official name", "english name", "name_eng", "name", "facility_name")
+            status = get("status").lower()
+            if not name or (not custom and ("closed" in status or "decommissioned" in status)):
                 continue
-            lat_s = r.get("lat_dd") or r.get("latitude") or r.get("lat")
-            lon_s = r.get("lon_dd") or r.get("longitude") or r.get("lon")
             try:
-                lat, lon = float(lat_s), float(lon_s)
-            except (TypeError, ValueError):
+                lat = float(get("latitude (dd)", "lat_dd", "latitude", "lat"))
+                lon = float(get("longitude (dd)", "lon_dd", "longitude", "lon"))
+            except ValueError:
                 continue
-            if lat > -50.0:
+            if not (-90 <= lat <= -50 and -180 <= lon <= 180):
                 continue
-            seas = (r.get("seasonality") or r.get("facility_type") or r.get("status") or "").strip().lower()
-            if "closed" in seas or "decommissioned" in seas:
-                continue
-            btype = "permanent" if ("year" in seas or "perm" in seas) else "temporary"
-            pop_raw = r.get("winter_pop") or r.get("max_pop") or r.get("peak_pop") or r.get("capacity") or ""
+            season = get("base_type", "seasonality", "facility_type").lower()
+            permanent = ("year" in season or "perm" in season) if not custom else season != "temporary"
+            btype = "permanent" if permanent else "temporary"
             try:
-                pop = max(10, int(round(float(pop_raw))))
-            except (TypeError, ValueError):
-                pop = 45 if btype == "permanent" else 18
-            cc = (r.get("operator_1") or r.get("country_1") or r.get("country") or "AQ").strip().upper()[:2] or "AQ"
-            bid = (r.get("fac_id") or r.get("id") or f"COMNAP-{i}").strip()
+                capacity = float(get("population", "peak population", "winter_pop", "max_pop", "peak_pop",
+                                     "capacity").replace(",", ""))
+                pop = max(1, round(capacity)) if math.isfinite(capacity) and capacity > 0 else None
+            except ValueError:
+                pop = None
+            operator = get("operator (primary)", "operator_1", "country_1", "country")
+            cc = (operator.upper() if len(operator) == 2 and operator.isascii() and operator.isalpha()
+                  else _OPERATORS.get(operator.casefold(), "AQ"))
+            # Don't let a station's record ID collide with a numeric GeoNames ID.
+            key = get("record id#", "fac_id", "id") or str(i)
+            bid = f"AQ-CUSTOM-{key}" if custom else f"COMNAP-{key}"
+            if bid in seen:
+                continue
+            seen.add(bid)
             rows.append({
                 "id": bid,
                 "name": name,
-                "alt": (r.get("name_alt") or "").strip(),
+                "alt": get("alternate_names", "name_alt", "english name"),
                 "feature": "PPL",
                 "country": cc,
                 "continent": "an",
-                "population": pop,
+                "population": pop if pop is not None else (25 if custom else 45 if permanent else 18),
                 "lon": lon,
                 "lat": lat,
                 "admin1": bid,
@@ -168,37 +197,13 @@ def load_bases(mode: str = "all") -> list[dict]:
     if mode == "none":
         return []
     rows = []
-    if CUSTOM_BASES_CSV.exists():
-        with open(CUSTOM_BASES_CSV, encoding="utf-8-sig", newline="") as f:
-            sample = f.read(1024)
-            f.seek(0)
-            delim = ";" if ";" in sample else ","
-            for i, r in enumerate(csv.DictReader(f, delimiter=delim), 1):
-                name = (r.get("name") or "").strip()
-                if not name:
-                    continue
-                btype = (r.get("base_type") or "permanent").strip().lower()
-                if btype not in ("permanent", "temporary"):
-                    btype = "permanent"
-                bid = (r.get("id") or f"AQ-CUSTOM-{i}").strip()
-                rows.append({
-                    "id": bid,
-                    "name": name,
-                    "alt": (r.get("alternate_names") or "").strip(),
-                    "feature": "PPL",
-                    "country": (r.get("country") or "AQ").strip().upper() or "AQ",
-                    "continent": "an",
-                    "population": max(1, int(float(r.get("population") or 25))),
-                    "lon": float(r["lon"]),
-                    "lat": float(r["lat"]),
-                    "admin1": bid,
-                    "base_type": btype,
-                })
-    elif COMNAP_CSV_PATH.exists():
+    for path in source_paths():
         try:
-            rows = _parse_comnap_csv(COMNAP_CSV_PATH)
-        except Exception:
-            rows = []
+            rows = _parse_csv(path, custom=path == CUSTOM_BASES_CSV)
+        except (OSError, UnicodeError, csv.Error):
+            continue
+        if rows:
+            break
 
     if not rows:
         for bid, name, cc, btype, pop, lat, lon in BUILTIN_BASES:

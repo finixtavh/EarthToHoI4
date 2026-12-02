@@ -13,6 +13,7 @@ hover over it to inspect what is under the pointer: for example, a
 province's ID and terrain, a state's population, or a city's name.
 Hovering over a preview does not rerender it.
 
+- [Generate All and runtime settings](#generate-all-and-runtime-settings)
 - [Download](#download)
 - [Land/Sea](#landsea)
 - [Countries](#countries)
@@ -27,12 +28,31 @@ Hovering over a preview does not rerender it.
 
 ---
 
+## Generate All and runtime settings
+
+**Generate All** uses the current frame and tab settings to render the map
+layers, without writing a HOI4 mod. The status shows missing optional data and
+strategic-region validation warnings. It cannot run alongside a mod export.
+On a cold start the Rivers layer reads the global HydroRIVERS index, even
+for a small frame, so it may take longer than the other layers.
+
+**Multi-core** sets the rendering worker budget. **RAM budget** trims caches
+and reduces the number of layers rendered at once, based on the map size
+and available headroom. It is not a hard process limit: one large layer can
+still need more memory, and may require a smaller map. Zero selects the
+automatic setting. Runtime settings are saved separately from map parameters.
+
 ## Download
 
 Files are fetched by the tool itself, into `data/<resource>/` next to the
 code — not through the browser. **Download All** skips whatever is already
 present, without asking the servers for it. A `.zip` is extracted in place and
 only counts as present once it has been extracted whole.
+
+The overview shows progress across the files included in **Download All**.
+Active downloads advance the bar when their size is known. The list below it
+groups missing files by dataset and links to each dataset's download controls.
+Optional GMTED tiles are tracked on their own card, not in the overall bar.
 
 ### What each dataset is for
 
@@ -45,6 +65,7 @@ only counts as present once it has been extracted whole.
 | HydroSHEDS | HydroRIVERS (discharge per segment), HydroLAKES (≥ 10 ha) | rivers, lakes |
 | Copernicus Land Cover | one class per 100 m pixel, 2015 | terrain, forests, deserts, urban areas |
 | GeoNames | places ≥ 1,000 people, their names per language, country info | cities, labels, victory points, continents |
+| Antarctic research stations | built-in catalogue, or optional COMNAP 2024 archive | station labels and victory points |
 | Marine Regions EEZ | World EEZ v12 + internal and archipelagic waters | the EEZ sea layout, the EEZ overlay |
 | Natural Earth marine areas | 1:10m marine polygons, bundled as a 0.05° atlas | named sea provinces and regions (default), sea names |
 | Population density | GHS-POP, ~1 km cells, 2025 | state and province sizes |
@@ -236,6 +257,21 @@ meridian band. One column of water is always kept on each side, whatever the
 edge bands are set to: the game joins the two borders — the map wraps — so an
 island painted against one of them would end up next to whatever sits on the
 other.
+
+**Use Antarctic claim regions.** Opt in under **Countries → World map**.
+On a world map, also tick **Include Antarctica**. Antarctic land is divided
+into the seven claimants' territories; unclaimed Marie Byrd Land belongs to
+the fictional country **Terra Nullius**. Peter I Island belongs to Norway
+when visible at the map's resolution. Antarctica stays continent 8, including
+provinces owned by countries on other continents.
+
+The [Antarctic Treaty](https://www.ats.aq/e/antarctictreaty.html) preserves
+existing positions without recognizing them or settling overlaps. The game
+needs one owner per pixel, so shared parts of Chile's, Argentina's and the
+UK's sectors go to the claimant with the nearest year-round station. This
+does not represent sovereignty or control over the surrounding land. A claim
+normally gets one strategic region; a map seam or crop that puts its centre
+outside may require separate regions to keep the map valid.
 
 **Centre on.** Auto places the map's edge where it cuts through the least
 land. Picking a country puts that country in the middle, and the edge on the
@@ -591,6 +627,17 @@ separate places (Paris's arrondissements, Warsaw's districts, New York's
 boroughs) are merged into it and their populations added to its own; the CSV
 also lists the city's own GeoNames figure.
 
+**Antarctic research bases.** Show both year-round and seasonal facilities,
+year-round only, or none. Stations are eligible below the city population
+threshold and appear in the lowest class. The built-in catalogue works
+offline; the optional COMNAP 2024 download uses the archived PGC dataset and
+skips facilities marked closed there. COMNAP data is for educational and
+non-commercial use only; its published peak staffing is not a permanent
+resident count. For a custom catalogue, put a CSV at
+`data/cities/antarctic_bases.csv` with `name,lat,lon` and optional
+`id,country,population,base_type` (`permanent` or `temporary`). A custom
+catalogue with valid rows takes precedence over the download.
+
 Only cities on a shown country's land are drawn, and a coastal city just off
 the map's coastline is moved onto it. Stars are drawn from the most to the
 least populated city, each one only where the larger ones left room, so **a
@@ -850,7 +897,8 @@ The five sea layouts use the same land regions: whole states grouped by land mas
 - **Named seas and ocean basins** uses the bundled public-domain Natural Earth
   1:10m marine areas at 0.05° resolution. The same atlas supplies names in all
   layouts: the body covering the most sea pixels wins, even if the region
-  contains islands. Sectors of the same body are numbered. Unmapped water
+  contains islands. Ocean sectors keep the same basin name, with separate
+  region IDs; other repeated water names are numbered. Unmapped water
   near shore takes the nearest water name; farther gaps take an ocean name.
   Only water entirely outside the geographic map is called “Map-edge waters”.
 - **Exclusive economic zones** uses maritime jurisdictions instead: the

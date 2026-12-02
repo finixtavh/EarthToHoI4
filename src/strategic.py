@@ -51,6 +51,8 @@ import numpy as np
 from PIL import Image
 from scipy import ndimage
 
+import antarctica
+
 LAND, SEA, LAKE = 0, 1, 2
 TYPES = {"land": LAND, "sea": SEA, "lake": LAKE}
 
@@ -170,6 +172,25 @@ def parse_inputs(pimg: Image.Image, definition: str, states_csv: str | None):
                 states.setdefault(int(st), (f[col["state_name"]] if "state_name" in col else "",
                                             f[col["country"]] if "country" in col else ""))
     return P, ptype, pstate, states
+
+
+def _claim_states(states_csv):
+    """State id -> Antarctic claim (from the synthetic GID in the province data)."""
+    if not states_csv:
+        return {}
+    lines = iter(states_csv.splitlines())
+    columns = next(lines).split(";")
+    if not {"state", "state_gadm"} <= set(columns):
+        return {}
+    si, gi = columns.index("state"), columns.index("state_gadm")
+    found = {}
+    for line in lines:
+        cells = line.split(";")
+        if len(cells) > max(si, gi) and cells[si].isdigit():
+            tag = antarctica.claim_tag(cells[gi])
+            if tag:
+                found[int(cells[si])] = tag
+    return found
 
 
 def _pairs(P):
@@ -484,7 +505,7 @@ def _connect_sea_regions(R, uprov, unit, ukind, pnbr, is_sea=None, rounds=6, uzo
     return moved, left
 
 
-def _repair_fractioned(R, uprov, unit, ukind, pnbr, is_sea, rounds=24):
+def _repair_fractioned(R, uprov, unit, ukind, pnbr, is_sea, rounds=24, can_receive=None):
     """Finish the game's "fractioned" rule after `_connect_sea_regions`: every
     region with sea must be one piece by province side contact.
 
@@ -510,7 +531,7 @@ def _repair_fractioned(R, uprov, unit, ukind, pnbr, is_sea, rounds=24):
         return any(ukind[u] == SEA for u in R.units[r])
 
     def target_ok(t):
-        return R.alive[t] and len(pieces_of(t)) <= 1
+        return R.alive[t] and (can_receive is None or can_receive(t)) and len(pieces_of(t)) <= 1
 
     def move_units(units, r, t):
         nonlocal moved
@@ -803,6 +824,10 @@ def build_regions(pimg: Image.Image, definition: str, states_csv: str | None, se
         unbr[b][a] = unbr[b].get(a, 0) + ln
 
     R = _Regions(U, upx, usy, usx, upcy, upcx, upn, ucountry, unbr)
+    claim_units = {sid_unit[sid]: tag for sid, tag in _claim_states(states_csv).items() if sid in sid_unit}
+
+    def claim_region(r):
+        return claim_units.get(R.units[r][0]) if claim_units else None
     # Sea units near a coast count up to COAST_WEIGHT x their size (vanilla's
     # coastal / enclosed seas are regions of ~10 provinces, open ocean ~35+):
     # weight = 1 + (COAST_WEIGHT - 1) x clip(1 - d / sqrt(sea_max), 0, 1),
@@ -857,7 +882,8 @@ def build_regions(pimg: Image.Image, definition: str, states_csv: str | None, se
     islands = []
     for k, us in enumerate(masses):
         has_state = any(ustate[u] > 0 for u in us)
-        if (has_state and all(ustate[u] > 0 for u in us) and sum(upx[u] for u in us) < s["island_px"]
+        if (has_state and not any(u in claim_units for u in us)
+                and all(ustate[u] > 0 for u in us) and sum(upx[u] for u in us) < s["island_px"]
                 and any(touches_sea[u] for u in us)):
             islands.append(k)
     island_set = set(islands)
@@ -870,7 +896,8 @@ def build_regions(pimg: Image.Image, definition: str, states_csv: str | None, se
         return not s["by_country"] or R.country[r].keys() == R.country[nn].keys()
 
     def land_allowed(r, nn):
-        return (ukind[nn] == LAND and mass_of[R.units[nn][0]] == mass_of[R.units[r][0]]
+        return (ukind[nn] == LAND and not (claim_region(r) or claim_region(nn))
+                and mass_of[R.units[nn][0]] == mass_of[R.units[r][0]]
                 and same_country(r, nn))
     merges = 0
     aim = math.sqrt(s["land_min"] * s["land_max"])
@@ -990,6 +1017,8 @@ def build_regions(pimg: Image.Image, definition: str, states_csv: str | None, se
 
     # Centres still outside: merge / move.
     def same_group(r, nn):
+        if claim_region(r) != claim_region(nn):
+            return False
         sr, sn = is_sea(r), is_sea(nn)
         if sr or sn:
             return (sr and sn and sea_of[key_unit(r)] == sea_of[key_unit(nn)]
@@ -1041,7 +1070,7 @@ def build_regions(pimg: Image.Image, definition: str, states_csv: str | None, se
         for r in sorted({int(R.reg[u]) for u in us}):
             if not R.alive[r] or not is_sea(r):
                 continue
-            opts = sorted((-ln, t) for t, ln in R.nbr[r].items() if R.alive[t] and R.inside((t, r))
+            opts = sorted((-ln, t) for t, ln in R.nbr[r].items() if R.alive[t] and not claim_region(t) and R.inside((t, r))
                           and one_piece(t, r))
             if opts:
                 R.merge(opts[0][1], r)
@@ -1054,7 +1083,7 @@ def build_regions(pimg: Image.Image, definition: str, states_csv: str | None, se
     # sea region around it that puts it inside, whatever its size.
     joined = 0
     for r in [int(r) for r in np.flatnonzero(R.alive)]:
-        if not R.alive[r] or is_sea(r) or R.inside((r,)):
+        if not R.alive[r] or claim_region(r) or is_sea(r) or R.inside((r,)):
             continue
         if any(ukind[u] == SEA for u in R.units[r]):
             continue
@@ -1100,7 +1129,7 @@ def build_regions(pimg: Image.Image, definition: str, states_csv: str | None, se
                 pools = [[(ln, t) for t, ln in R.nbr[r].items()
                           if R.alive[t] and is_sea(t) and uzone[key_unit(t)] == z],
                          [(ln, t) for t, ln in R.nbr[r].items() if R.alive[t] and is_sea(t)],
-                         [(ln, t) for t, ln in R.nbr[r].items() if R.alive[t]]]
+                          [(ln, t) for t, ln in R.nbr[r].items() if R.alive[t] and not claim_region(t)]]
                 for i, pool in enumerate(pools):
                     done = False
                     for _ln, t in sorted(((-ln, t) for ln, t in pool)):
@@ -1138,7 +1167,7 @@ def build_regions(pimg: Image.Image, definition: str, states_csv: str | None, se
     # pieces no sea unit could bridge: move whole units, or take the sea out
     # of a land region so the game does not treat it as naval.
     report["fractioned_units_moved"], report["fractioned_regions_split"], report["fractioned_left"] = \
-        _repair_fractioned(R, uprov, unit, ukind, pnbr, is_sea)
+        _repair_fractioned(R, uprov, unit, ukind, pnbr, is_sea, can_receive=lambda r: not claim_region(r))
 
     # Output: ids 1..N, land regions first (by position), then sea.
     alive = [int(r) for r in np.flatnonzero(R.alive) if R.units.get(int(r))]
@@ -1147,6 +1176,12 @@ def build_regions(pimg: Image.Image, definition: str, states_csv: str | None, se
         return (is_sea(r), round(cy / 256), cx)
     alive.sort(key=sort_key)
     rid_of_reg = {r: i + 1 for i, r in enumerate(alive)}
+    if claim_units:
+        report["antarctic_claims"] = {}
+        for r in alive:
+            tag = claim_region(r)
+            if tag:
+                report["antarctic_claims"].setdefault(tag, []).append(rid_of_reg[r])
     prov_region = np.zeros(n + 1, dtype=np.int64)
     ok = unit >= 0
     prov_region[ok] = [rid_of_reg.get(int(R.reg[u]), 0) for u in unit[ok].tolist()]
@@ -1179,6 +1214,15 @@ def build_regions(pimg: Image.Image, definition: str, states_csv: str | None, se
     return regions, report, prov_region, P
 
 
+def region_display_name(name, kind, seen):
+    """Ocean sectors share the basin's label; their IDs still distinguish them."""
+    base = name.strip() or "Region"
+    if kind == "sea" and base.endswith(" Ocean"):
+        return base
+    count = seen[base] = seen.get(base, 0) + 1
+    return base if count == 1 else f"{base} {count}"
+
+
 def _name_regions(regions, states, R, rid_of_reg, ustate, water_names):
     """Land: largest state. Water: predominant named marine area."""
     reg_of_rid = {i: r for r, i in rid_of_reg.items()}
@@ -1198,10 +1242,7 @@ def _name_regions(regions, states, R, rid_of_reg, ustate, water_names):
         else:
             name = water_names[g["id"]] if water_names is not None else "Uncharted waters"
             g["marine_name"] = name
-        base = name.strip() or "Region"
-        k = seen.get(base, 0) + 1
-        seen[base] = k
-        g["name"] = base if k == 1 else f"{base} {k}"
+        g["name"] = region_display_name(name, g["kind"], seen)
 
 
 def _add_weather(regions, prov_region, P, view):

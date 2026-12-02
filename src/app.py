@@ -22,12 +22,17 @@ import zipfile
 from collections import OrderedDict
 from html import escape as html_escape
 from pathlib import Path
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+
+import runtime_limits
+
+runtime_limits.apply_cpu_limits()
 
 import numpy as np
 from PIL import Image
 from flask import Flask, jsonify, request, send_file, Response, got_request_exception
 
+import antarctic_bases
 import cities
 import density
 import eez
@@ -47,6 +52,8 @@ import states
 import strategic
 import terrain
 from version import __version__ as TOOL_VERSION
+
+runtime_limits.apply_ram_limits()  # the tile-cache modules are imported now
 
 app = Flask(__name__)
 import run_params  # noqa: E402  (generation parameters: saved with every run, Save / Load in the UI)
@@ -229,14 +236,14 @@ DOWNLOAD_RESOURCES = [
         ],
     },
     {
-        "id": "antarctic_bases",
-        "title": "Antarctic Research Stations (COMNAP / PGC)",
-        "description": "Permanent and seasonal Antarctic research bases with coordinates, operating countries and personnel capacity (CC BY). Built-in catalogue works offline without downloading.",
-        "source_url": "https://github.com/PolarGeospatialCenter/comnap-antarctic-facilities",
+        "id": antarctic_bases.COMNAP_RESOURCE,
+        "title": "Antarctic Research Stations (COMNAP 2024 / PGC)",
+        "description": "Archived COMNAP catalogue of Antarctic facilities. Educational and non-commercial use only; cite COMNAP 2024. A built-in catalogue works offline without downloading.",
+        "source_url": antarctic_bases.COMNAP_SOURCE,
         "files": [
             {"label": "COMNAP Facilities",
-             "url": "https://raw.githubusercontent.com/PolarGeospatialCenter/comnap-antarctic-facilities/master/dist/csv/comnap-antarctic-facilities.csv",
-             "filename": "comnap_facilities.csv"},
+             "url": antarctic_bases.COMNAP_CSV_URL,
+             "filename": antarctic_bases.COMNAP_CSV_PATH.name},
         ],
     },
     # Marine Regions (VLIZ) World EEZ v12, CC BY 4.0, straight from their
@@ -1120,7 +1127,7 @@ def _parse_crop(param):
 # render per view instead of one per request. Keyed on the render params +
 # the saved Land/Sea settings, so saving new settings re-renders.
 _RENDER_PARAMS = ("tags", "projection", "margin", "excluded", "removed", "size", "mainland", "merge", "world",
-                  "center", "antarctica", "edges", "edge_px", "subx", "subi", "sea", "crop")
+                  "center", "antarctica", "antarctic_claims", "edges", "edge_px", "subx", "subi", "sea", "crop")
 _RENDER_CACHE_SIZE = 3
 _render_cache = OrderedDict()
 _render_lock = threading.Lock()
@@ -1173,22 +1180,75 @@ def _data_sig(*dirs):
     return out
 
 
+_inflight_stages = {}  # (stage, k) -> Future shared by requests for the same result
+
+
+def _stage_caches_map():
+    return {
+        "render": _render_cache,
+        "recolor": _recolor_cache,
+        "fitted_recolor": _fitted_recolor_cache,
+        "eez_zones": _eez_cache,
+        "eez_overlay": _eez_tint_cache,
+        "rivers": _river_cache,
+        "cities": _city_cache,
+        "elevation": _elevation_cache,
+        "height_levels": _height_levels_cache,
+        "states": _state_cache,
+        "provinces": _province_cache,
+        "province_eez": _prov_aux_cache,
+        "density": _prov_aux_cache,
+        "strategic": _strategic_cache,
+        "terrain": _terrain_cache,
+        "colormap": _colormap_cache,
+    }
+
+
 def _stage_get(mem, size, stage, k, compute):
     """A stage's result: memory (LRU of `size`) -> disk -> compute() (then
-    saved). Call with _render_lock held. A computation (not a cache hit, which
-    is instant) is what the progress bar at the top of the page shows."""
+    saved). Call with _render_lock held; releases _render_lock during disk load
+    and compute() so independent stages run in parallel across CPU cores."""
     if k in mem:
         mem.move_to_end(k)
         return mem[k]
-    entry = result_cache.load(stage, k)
-    if entry is None:
-        with render_progress.scope(stage):
-            entry = compute()
-        result_cache.save(stage, k, entry)
-    mem[k] = entry
-    while len(mem) > size:
-        mem.popitem(last=False)
-    return entry
+
+    flight_key = (stage, k)
+    pending = _inflight_stages.get(flight_key)
+    if pending is not None:
+        _render_lock.release()
+        try:
+            return pending.result()
+        finally:
+            _render_lock.acquire()
+
+    pending = _inflight_stages[flight_key] = Future()
+    try:
+        # Trimming mutates shared OrderedDicts, so it must use the same lock
+        # as insertion and lookup. Do not evict an active stage's own cache.
+        caches = _stage_caches_map()
+        protected = {id(mem)} | {id(caches[s]) for s, _ in _inflight_stages if s in caches}
+        runtime_limits.enforce_ram_budget(c for c in caches.values() if id(c) not in protected)
+        _render_lock.release()
+        try:
+            entry = result_cache.load(stage, k)
+            if entry is None:
+                with render_progress.scope(stage):
+                    entry = compute()
+                result_cache.save(stage, k, entry)
+        finally:
+            _render_lock.acquire()
+
+        mem[k] = entry
+        cap = runtime_limits.stage_cache_capacity(size)
+        while len(mem) > cap:
+            mem.popitem(last=False)
+        pending.set_result(entry)
+        return entry
+    except BaseException as e:
+        pending.set_exception(e)
+        raise
+    finally:
+        _inflight_stages.pop(flight_key, None)
 
 
 def _int_arg(name, default):
@@ -1258,6 +1318,7 @@ def _render_base_from_args():
             world=request.args.get("world", "0") in ("1", "true"),
             center_tag=request.args.get("center") or None,
             include_antarctica=request.args.get("antarctica", "0") in ("1", "true"),
+            antarctic_claims=request.args.get("antarctic_claims", "0") in ("1", "true"),
             edge_bands=request.args.get("edges", "0") in ("1", "true"),
             edge_band_px=_int_arg("edge_px", core.EDGE_BAND_PX_DEFAULT),
             excluded_subdivisions=_parse_list("subx"),
@@ -1706,7 +1767,7 @@ def _cities_from_args():
 
 
 def _city_key(img, settings):
-    return result_cache.key("cities", _ck(img), settings, _data_sig("cities"))
+    return result_cache.key("cities", _ck(img), settings, _data_sig("cities", antarctic_bases.COMNAP_RESOURCE))
 
 
 def _city_render(img, meta, debug, settings):
@@ -1728,7 +1789,8 @@ def _city_points_for_terrain(img, meta, debug, names=False):
     settings = cities.normalize_settings({k: request.args.get(k) for k in _CITY_PARAMS})
     k = _city_key(img, settings)
     with _render_lock:
-        cached = k in _city_cache or result_cache.exists("cities", k)
+        cached = (k in _city_cache or ("cities", k) in _inflight_stages
+                  or result_cache.exists("cities", k))
     if not cached:
         settings = dict(settings, labels=False)
     _cimg, report, _meta = _city_render(img, meta, debug, settings)
@@ -1925,7 +1987,7 @@ def _states_from_args(full=False):
     # calling it inside deadlocked the States render)
     dens = _province_density(img, debug)
     k = result_cache.key("states", _ck(img), _ck(countries), _ck(rivers), settings,
-                         _data_sig("gadm", "population", "density"))
+                         _data_sig("gadm", "population", "density", "cities", antarctic_bases.COMNAP_RESOURCE))
 
     def compute():
         simg, report = states.render_states(countries, debug, rivers, settings, density_img=dens)
@@ -2199,11 +2261,14 @@ def api_cache():
 def api_cache_clear():
     """Deletes every cached result on disk and in memory."""
     with _render_lock:
-        for c in (_render_cache, _recolor_cache, _fitted_recolor_cache, _eez_cache, _eez_tint_cache, _river_cache, _city_cache, _elevation_cache, _height_levels_cache,
-                  _state_cache, _province_cache, _prov_aux_cache, _strategic_cache, _terrain_cache, _colormap_cache):
+        if _inflight_stages:
+            return jsonify({"error": "Wait for the current render to finish before clearing the cache"}), 409
+        if not result_cache.flush(timeout=1):
+            return jsonify({"error": "Wait for pending cache writes to finish before clearing the cache"}), 409
+        for c in _stage_caches_map().values():
             c.clear()
-    map_inspect.clear()
-    return jsonify({"deleted": result_cache.clear()})
+        map_inspect.clear()
+        return jsonify({"deleted": result_cache.clear()})
 
 
 @app.get("/api/strategic/settings")
@@ -2510,7 +2575,7 @@ def api_terrain_trees_bmp():
                      download_name="trees.bmp")
 
 # ---------- HOI4 mod export (hoi4mod.py) ----------
-_export_lock = threading.Lock()
+_batch_lock = threading.Lock()
 _export_job = {"state": "idle"}
 
 
@@ -2610,17 +2675,23 @@ def api_hoi4_export():
     mod_dir = hoi4mod.mod_dir()
     if not mod_dir.is_dir():
         return jsonify({"error": f"The mod folder doesn't exist: {mod_dir} (choose it in the HOI4 mod tab)"}), 400
-    with _export_lock:
+    with _batch_lock:
         if _export_job.get("state") == "running":
             return jsonify({"error": "An export is already running"}), 409
+        if _gen_all_job.get("state") == "running":
+            return jsonify({"error": "Wait for Generate All to finish before exporting"}), 409
         _export_job.clear()
         _export_job.update(state="running", step="Collecting every tab's results", started=time.time())
     query = request.query_string.decode()
     out = mod_dir / hoi4mod.ascii_name(settings["name"])
     # the run's parameters, saved before it starts (a crash leaves them behind)
-    body = request.get_json(silent=True) or {}
-    params = run_params.collect(query, ui=body.get("ui"), kind="export")
-    params_paths = [run_params.save_run(params, settings["name"])]
+    body = request.get_json(silent=True)
+    try:
+        params = run_params.collect(query, ui=body.get("ui") if isinstance(body, dict) else None, kind="export")
+        params_paths = [run_params.save_run(params, settings["name"])]
+    except Exception:
+        _export_job.update(state="error", error="Could not save the export parameters")
+        raise
     _export_job["params_file"] = str(params_paths[0])
 
     def run():
@@ -2680,6 +2751,195 @@ def api_params_import():
     return jsonify({"ui": params.get("ui") or {}, "query": params.get("query") or "", "notes": notes,
                     "game_dir": s.get("game_dir"), "mod_dir": s.get("mod_dir"),
                     "result": params.get("result")})
+
+
+@app.get("/api/runtime")
+def api_runtime():
+    """Current multi-core CPU and RAM limit configuration plus live process usage."""
+    return jsonify(runtime_limits.status())
+
+
+@app.post("/api/runtime")
+def api_runtime_set():
+    """Updates multi-core CPU and RAM limit configuration and applies it immediately."""
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"error": "Expected a JSON object with runtime settings"}), 400
+    try:
+        runtime_limits.save_settings(body)
+        with _render_lock:
+            runtime_limits.enforce_ram_budget(_stage_caches_map().values())
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    return jsonify(runtime_limits.status())
+
+
+_gen_all_job = {"state": "idle"}
+
+
+@app.post("/api/generate_all")
+def api_generate_all():
+    """Generates every map tab/layer at once (Countries + EEZ, Rivers, Heightmap,
+    Cities, Terrain + Colormap, States, Provinces, Strategic regions), excluding
+    the final HOI4 mod export."""
+    with _batch_lock:
+        if _gen_all_job.get("state") == "running":
+            return jsonify({"error": "A full generation is already running"}), 409
+        if _export_job.get("state") == "running":
+            return jsonify({"error": "Wait for the export to finish before using Generate All"}), 409
+        _gen_all_job.clear()
+        _gen_all_job.update(
+            state="running",
+            step="Preparing full generation",
+            started=time.time(),
+            completed=[],
+            skipped=[],
+        )
+    query = request.query_string.decode()
+
+    def run():
+        completed = []
+        skipped = []
+        warnings = []
+
+        def publish(step):
+            with _batch_lock:
+                _gen_all_job.update(step=step, completed=completed[:], skipped=skipped[:], warnings=warnings[:])
+
+        def record_layer(layer, status):
+            if status == "ok":
+                completed.append(layer)
+            elif layer == "cities" and status == "GeoNames missing; stations only":
+                completed.append(layer)
+                warnings.append(f"{layer}: {status}")
+            else:
+                skipped.append(f"{layer} ({status})")
+
+        try:
+            with app.test_request_context("/?" + query):
+                # 1. Countries (+ EEZ overlay if checked)
+                publish("Countries")
+                img, _meta, debug = _render_detailed_from_args()
+                if request.args.get("eez") in ("1", "true"):
+                    _, overlay_report = _eez_overlay(img, debug)
+                    if not overlay_report.get("available"):
+                        skipped.append("EEZ overlay (EEZ data missing)")
+                completed.append("countries")
+
+                # 2. Independent layers run in parallel across CPU cores
+                view = debug.get("view", {})
+                workers = runtime_limits.parallel_stages(view.get("width", 0) * view.get("height", 0), 4)
+
+                def render_task(task):
+                    with runtime_limits.divide_workers(workers), app.test_request_context("/?" + query):
+                        return task()
+
+                def job_rivers():
+                    _, report, *_ = _rivers_from_args()
+                    return "ok" if report.get("available") else "HydroRIVERS data missing"
+
+                def job_heightmap():
+                    if not core.elevation_available():
+                        return "elevation dataset missing"
+                    _hm, hrep, *_ = _heightmap_from_args()
+                    return "ok" if hrep.get("available") else "elevation unavailable"
+
+                def job_cities():
+                    if not cities.available():
+                        return "cities dataset missing"
+                    _, report, _ = _cities_from_args()
+                    return "ok" if report.get("geonames_available", True) else "GeoNames missing; stations only"
+
+                def job_terrain_and_colormap():
+                    if not landcover.available():
+                        return ("landcover dataset missing", "needs terrain")
+                    if not core.elevation_available():
+                        return ("elevation dataset missing", "needs terrain")
+                    try:
+                        _terrain_from_args()
+                    except _Preparing:
+                        return ("landcover pyramid building", "needs terrain")
+                    if not colormap.available():
+                        return ("ok", "Blue Marble data missing")
+                    _colormap_from_args()
+                    return ("ok", "ok")
+
+                publish(f"Rivers, Heightmap, Cities & Terrain ({workers} parallel layer{'s' if workers > 1 else ''})")
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    futures = {
+                        pool.submit(render_task, task): layers
+                        for task, layers in (
+                            (job_rivers, ("rivers",)),
+                            (job_heightmap, ("heightmap",)),
+                            (job_cities, ("cities",)),
+                            (job_terrain_and_colormap, ("terrain", "colormap")),
+                        )
+                    }
+                    labels = {"rivers": "Rivers", "heightmap": "Heightmap", "cities": "Cities",
+                              "terrain": "Terrain and colour map"}
+                    active = set(futures)
+                    for future in as_completed(futures):
+                        layers = futures[future]
+                        result = future.result()
+                        for layer, status in zip(layers, result if len(layers) > 1 else (result,)):
+                            record_layer(layer, status)
+                        active.remove(future)
+                        pending = [labels[layers[0]] for f, layers in futures.items() if f in active]
+                        publish(", ".join(pending) if pending else "Finishing map layers")
+
+                # 3. Dependent chain: States -> Provinces -> Strategic regions
+                if states.level_index(1) is None:
+                    skipped.extend([
+                        "states (GADM missing)",
+                        "provinces (needs states)",
+                        "strategic (needs provinces)",
+                    ])
+                else:
+                    publish("States")
+                    _states_from_args()
+                    completed.append("states")
+
+                    publish("Provinces")
+                    _provinces_from_args(full=True)
+                    completed.append("provinces")
+
+                    publish("Strategic regions")
+                    _, report, *_ = _strategic_from_args()
+                    check = report.get("check", {})
+                    if check.get("ok") is False:
+                        problems = ", ".join(f"{key.replace('_', ' ')}: {len(value) if isinstance(value, list) else value}"
+                                             for key, value in check.items() if key != "ok" and value)
+                        warnings.append("Strategic region validation: " + problems)
+                    completed.append("strategic")
+
+            _gen_all_job.update(
+                state="done",
+                step="Done",
+                completed=completed,
+                skipped=skipped,
+                warnings=warnings,
+                seconds=round(time.time() - _gen_all_job["started"], 1),
+            )
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            run_params.record_error("generate_all", e)
+            _gen_all_job.update(
+                state="error",
+                error=f"{type(e).__name__}: {e}",
+                completed=completed,
+                skipped=skipped,
+            )
+
+    threading.Thread(target=run, daemon=True).start()
+    return jsonify({"started": True})
+
+
+@app.get("/api/generate_all/status")
+def api_generate_all_status():
+    """Status of the Generate All background job."""
+    with _batch_lock:
+        return jsonify(dict(_gen_all_job))
 
 
 if __name__ == "__main__":

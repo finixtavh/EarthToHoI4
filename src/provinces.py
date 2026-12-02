@@ -47,7 +47,9 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
+import antarctica
 import core
+import runtime_limits
 import states
 
 PROVINCE_DEFAULTS = {"land_min": 100, "land_max": 900, "sea_min": 1200, "sea_max": 3600,
@@ -204,7 +206,7 @@ def _nearest_centre(C, pts, chebyshev=False):
     With `chebyshev` the metric is max(|dy|, |dx|) instead, whose cells are
     bounded by 0 / 45 / 90 degree lines only (see ANGULAR_METRIC)."""
     if len(C) > KDTREE_LEAF:
-        return cKDTree(C).query(pts, p=np.inf if chebyshev else 2)[1]
+        return cKDTree(C).query(pts, p=np.inf if chebyshev else 2, workers=runtime_limits.cpu_workers(len(pts)))[1]
     q0, q1 = pts[:, 0], pts[:, 1]
 
     def dist(j):
@@ -3220,8 +3222,9 @@ def render_provinces(countries: Image.Image, debug, state_labels, states_report,
         tp = TYPE_NAMES[int(ptype_new[i])]
         counts[tp] += 1
         if tp == "land":
-            tag = st_tags[st_of[i]] if st_of[i] < len(st_tags) else None
-            tr, co = terr[i], cont.get(tag, 0) or 1
+            st = st_rows.get(int(st_of[i]))
+            tag = st["tag"] if st else None
+            tr, co = terr[i], 8 if st and antarctica.claim_tag(st.get("gid")) else cont.get(tag, 0) or 1
             cst = "true" if coastal[i] else "false"
         elif tp == "sea":
             tr, co, cst = "ocean", 0, "true" if coastal[i] else "false"

@@ -455,6 +455,42 @@
     font-size: 13px;
     color: var(--muted);
   }
+  .download-overview {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 16px;
+    margin-bottom: 16px;
+  }
+  .download-overview .download-page-header { flex-wrap: wrap; gap: 8px 16px; }
+  .download-overview .download-summary { margin-top: 4px; }
+  .download-overview progress {
+    display: block;
+    width: 100%;
+    height: 10px;
+    margin: 9px 0;
+    accent-color: var(--accent);
+  }
+  .download-missing { margin: 8px 0 0; font-size: 12px; }
+  .download-missing summary { cursor: pointer; font-weight: 600; }
+  .download-missing-list {
+    list-style: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px 7px;
+    padding: 0;
+    margin: 7px 0 2px;
+  }
+  .download-missing-list a {
+    display: inline-block;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    color: var(--text);
+    padding: 3px 7px;
+    text-decoration: none;
+  }
+  .download-missing-list a:hover { border-color: var(--accent); }
+  .download-missing-list span { color: var(--muted); }
   .download-all-btn { margin-top: 0; width: auto; padding: 10px 20px; }
   /* the long version of every setting: MANUAL.md, served at /manual */
   .tab-manual {
@@ -603,6 +639,55 @@
   .dl-progress-text { font-size: 10px; color: var(--muted); white-space: nowrap; }
   .dl-done { font-size: 12px; color: #4fb87a; font-weight: 600; white-space: nowrap; }
   .dl-error-text { font-size: 10.5px; color: #ff6b6b; }
+  .runtime-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    padding: 5px 10px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .runtime-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .runtime-group label {
+    margin: 0;
+    font-size: 12px;
+    color: var(--text);
+    text-transform: none;
+    letter-spacing: normal;
+    cursor: pointer;
+    user-select: none;
+  }
+  .runtime-group input[type=number] {
+    width: 64px;
+    padding: 2px 6px;
+    font-size: 12px;
+    height: 24px;
+  }
+  .runtime-stat {
+    font-size: 11px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .gen-all-btn {
+    background: #2f7d4c;
+    color: #fff;
+    border: 1px solid #3d9a5f;
+    border-radius: 6px;
+    padding: 7px 12px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .gen-all-btn:hover:not(:disabled) { background: #38915a; }
+  .gen-all-btn:disabled { opacity: 0.55; cursor: not-allowed; }
   .shutdown-overlay {
     position: fixed;
     inset: 0;
@@ -622,7 +707,23 @@
     <h1>EarthToHoI4 <span id="toolVersion" class="tool-version" title="The tool's version number: it is written into every saved parameters file and into the mod's ABOUT file"></span></h1>
     <p>Hearts of Iron IV map mods from real-world geodata (GADM borders, HydroSHEDS rivers, NASA relief, Copernicus land cover, GeoNames cities, ...).</p>
   </div>
-  <div class="header-btns">
+  <div class="header-btns" style="flex-wrap:wrap;justify-content:flex-end;gap:8px">
+    <div class="runtime-bar" id="runtimeControls" title="Configure multi-core CPU usage and physical RAM budget">
+      <span class="runtime-group">
+        <input type="checkbox" id="rtMultiCore" checked>
+        <label for="rtMultiCore" title="Enable parallel multi-core processing">Multi-core</label>
+        <input type="number" id="rtMaxCores" min="0" step="1" value="0" title="Rendering worker budget (0 = all available)">
+        <span class="runtime-stat" id="rtCpuInfo">CPU</span>
+      </span>
+      <span style="opacity:0.35">|</span>
+      <span class="runtime-group">
+        <input type="checkbox" id="rtRamLimit" checked>
+        <label for="rtRamLimit" title="Trim caches and reduce parallel layers under memory pressure; not a hard process limit">RAM budget (MB)</label>
+        <input type="number" id="rtMaxRamMb" min="0" step="256" value="0" title="RAM budget in MB (0 = auto ~75% of system RAM, min 512 MB)">
+        <span class="runtime-stat" id="rtRamInfo">RAM</span>
+      </span>
+    </div>
+    <button id="generateAllTop" class="gen-all-btn" title="Generate every map layer at once (Countries, Rivers, States, Heightmap, City, Terrain, Provinces, Strategic regions) without exporting the HOI4 mod">Generate All (no HOI4 mod)</button>
     <button id="saveParams" class="refresh-btn" title="Download every setting of every tab (and what this tool runs on) as a file: to share a run, or to report a crash">Save parameters</button>
     <button id="loadParams" class="refresh-btn" title="Restore every setting from a parameters file">Load parameters</button>
     <input type="file" id="loadParamsFile" accept=".json,application/json" style="display:none">
@@ -630,6 +731,7 @@
     <button id="closeApp" class="close-btn" title="Stop the EarthToHoI4 server and close the tool">Stop server</button>
   </div>
 </header>
+<div class="hint" id="genAllTopStatus" role="status" style="display:none"></div>
 
 <div class="tabs">
   <button class="tab-btn" data-tab="download" title="Download the geographic datasets used to build the map.">Download</button>
@@ -650,11 +752,22 @@
 <!-- ===================== TAB 0: DOWNLOAD ===================== -->
 <div class="tab-page" id="page-download">
   <div class="download-page">
-    <div class="download-page-header">
-      <div class="download-summary" id="downloadSummary">Loading...</div>
-      <button class="primary download-all-btn" id="downloadAllBtn">Download All</button>
+    <div class="download-overview">
+      <div class="download-page-header">
+        <div>
+          <strong id="downloadProgressLabel">Download All progress</strong>
+          <div class="download-summary" id="downloadSummary" role="status">Loading download list…</div>
+        </div>
+        <button class="primary download-all-btn" id="downloadAllBtn" disabled>Download All</button>
+      </div>
+      <progress id="downloadProgress" aria-labelledby="downloadProgressLabel"
+                title="Ready files plus the completed portion of downloads with known sizes"></progress>
+      <details class="download-missing" id="downloadMissing" open hidden>
+        <summary id="downloadMissingTitle">Missing datasets</summary>
+        <ul class="download-missing-list" id="downloadMissingList"></ul>
+      </details>
+      <div class="hint">Files are saved under <code>data/&lt;resource&gt;/</code>. Optional GMTED tiles are not part of Download All.</div>
     </div>
-    <div class="hint" style="margin-bottom:18px">Downloaded by the tool itself, into <code>data/&lt;resource&gt;/</code> on this machine.</div>
     <div id="downloadList">
       <div class="placeholder">Loading...</div>
     </div>
@@ -891,6 +1004,11 @@
         <input type="checkbox" id="worldAntarctica" disabled>
         <label for="worldAntarctica" class="inline-label">Include Antarctica</label>
       </div>
+      <div class="radio-row">
+        <input type="checkbox" id="antarcticClaims">
+        <label for="antarcticClaims" class="inline-label">Use Antarctic claim regions</label>
+      </div>
+      <div class="hint">Overlaps use the nearest claimant-operated year-round station for gameplay. Unclaimed land becomes Terra Nullius.</div>
       <div class="hint">Every country edge to edge, with no margin; the selection is then optional. A column of water is always kept on each side, because the map wraps.</div>
 
       <label>Map edges</label>
@@ -956,7 +1074,11 @@
       <div class="hint">Click a colour square in the legend to change that country's colour.</div>
       <div class="error" id="presetError" style="display:none"></div>
 
-      <button class="primary" id="generate">Generate</button>
+      <div style="display:flex;gap:8px;margin-top:16px">
+        <button class="primary" id="generate" style="margin-top:0;flex:1">Generate</button>
+        <button class="gen-all-btn" id="generateAllBtn" style="flex:1" title="Generate all map tabs at once (Countries, Rivers, States, Heightmap, City, Terrain, Provinces, Strategic regions), excluding the HOI4 mod export">Generate All</button>
+      </div>
+      <div class="hint" id="genAllStatus" style="display:none"></div>
       <div class="hint">Hover over a country for details. Click or tap it to keep the card open.</div>
       <div class="hint" id="genStale" style="display:none">These settings have changed since the map below was drawn &mdash; press Generate to apply them.</div>
       <a class="small-btn" id="genDownload" style="display:none;margin-top:8px;text-align:center;text-decoration:none">Download this map</a>
@@ -1947,6 +2069,7 @@ async function ctRender() {
     const shown = r.continents.filter(c => c.selected);
     ctMeta.innerHTML = `
       <div><b>${meta.countries.map(c => escapeHtml(c.name)).join(', ') || 'World'}</b> &middot; ${meta.width} &times; ${meta.height}px</div>
+      ${r.geonames_available === false ? '<div>GeoNames cities are not downloaded. Only Antarctic research stations can be shown.</div>' : ''}
       <div>${f(r.in_view)} cities in view (${f(r.snapped)} moved onto the coast; ${f(r.merged_places)} city parts merged into their city worldwide${r.in_urban_area ? `; ${f(r.in_urban_area)} inside a larger city's urban area` : ''}): ${f(r.selected)} shown</div>
       ${r.island_cities || r.island_cities_hidden ? `<div>Small islands: ${f(r.island_cities)} with their largest city, ${f(r.island_cities_hidden)} smaller island cities not shown${r.island_cities_near_city ? `, ${f(r.island_cities_near_city)} next to a larger city skipped` : ''}</div>` : ''}
       ${shown.map(c => `<div>${escapeHtml(c.name)}: ${f(c.selected)} cities of &ge; ${f(c.min_pop)} inhabitants, nearest star ~${c.nearest_px === null ? '&mdash;' : c.nearest_px} px${c.distance_exempt ? `, ${f(c.distance_exempt)} exempt from the distance` : ''}${c.island_cities ? `, ${f(c.island_cities)} on small islands` : ''}${c.isolated ? `, ${f(c.isolated)} isolated (beyond the numbers)` : ''}</div>`).join('')}
@@ -2666,10 +2789,14 @@ function formatBytes(bytes) {
   return `${val.toFixed(val < 10 && i > 0 ? 2 : 1)} ${units[i]}`;
 }
 
-// key ("<resource_id>/<filename>") -> {resource_id, label, size_bytes, downloaded, state:{status,bytes,total,error}}
+// key ("<resource_id>/<filename>") -> file metadata and current download state.
 const fileState = {};
 let pollTimer = null;
+let dlPolling = false;
+let dlResources = [];
+let dlMissingKey = '';
 let dlGroups = {};                      // group id -> {id, info, members}: the alternatives' cards
+const DL_ACTIVE = new Set(['downloading', 'pending', 'extracting', 'retrying']);
 const DL_STORE = 'mapTool.download';    // {groups: {<group id>: <resource id>}}: the sub-tab shown
 function dlSaved() { try { return JSON.parse(localStorage.getItem(DL_STORE) || '{}') || {}; } catch (e) { return {}; } }
 function dlSave(s) { try { localStorage.setItem(DL_STORE, JSON.stringify(s)); } catch (e) { /* storage unavailable */ } }
@@ -2689,7 +2816,7 @@ function controlHtml(key) {
   if (st === 'done') {
     return `${label}<span class="dl-done">&#10003; Downloaded</span>`;
   }
-  if (st === 'downloading' || st === 'pending' || st === 'extracting' || st === 'retrying') {
+  if (DL_ACTIVE.has(st)) {
     const s = f.state || {};
     const bytes = s.bytes || 0;
     const total = s.total || f.size_bytes;
@@ -2713,7 +2840,7 @@ function controlHtml(key) {
   if (st === 'error') {
     return `
       ${label}
-      <span class="dl-error-text" title="${(f.state && f.state.error) || ''}">Failed${
+      <span class="dl-error-text" title="${escapeHtml(f.state?.error || '').replaceAll('"', '&quot;')}">Failed${
         (f.state && f.state.bytes) ? ` (${formatBytes(f.state.bytes)} kept)` : ''}</span>
       <button class="dl-action retry" data-action="start" data-key="${key}" title="${
         (f.state && f.state.bytes) ? 'Carries on from where it stopped' : 'Download again'}">Retry</button>
@@ -2743,17 +2870,53 @@ function dlRefreshTabs() {
 }
 
 function updateSummary() {
-  const keys = Object.keys(fileState);
-  const done = keys.filter(k => fileState[k].downloaded).length;
-  const totalBytes = keys.reduce((s, k) => s + (fileState[k].size_bytes || 0), 0);
-  const doneBytes = keys.reduce((s, k) => {
-    const f = fileState[k];
-    if (f.downloaded) return s + (f.size_bytes || 0);
-    return s + ((f.state && f.state.bytes) || 0);
+  const active = f => !f.downloaded && DL_ACTIVE.has(f.state?.status);
+  const files = Object.values(fileState);
+  const included = files.filter(f => f.in_all);
+  const done = included.filter(f => f.downloaded).length;
+  const progress = included.reduce((n, f) => {
+    if (f.downloaded) return n + 1;
+    const total = f.state?.total || f.size_bytes;
+    return active(f) && total > 0 ? n + Math.min(0.99, (f.state?.bytes || 0) / total) : n;
   }, 0);
-  document.getElementById('downloadSummary').textContent =
-    `${done} / ${keys.length} files downloaded (${formatBytes(doneBytes)} / ${formatBytes(totalBytes)})`;
+  const bar = document.getElementById('downloadProgress');
+  bar.max = included.length || 1;
+  bar.value = progress;
+  document.getElementById('downloadAllBtn').disabled = !included.some(f => !f.downloaded && !active(f));
+
+  const outstanding = included.length - done;
+  const busy = included.filter(active).length;
+  const failed = included.filter(f => !f.downloaded && f.state?.status === 'error').length;
+  const optional = files.filter(f => !f.in_all && active(f)).length;
+  const text = [`${done} / ${included.length} files ready`, outstanding ? `${outstanding} remaining` : '',
+                busy ? `${busy} queued or active` : '', failed ? `${failed} failed` : '',
+                optional ? `${optional} optional tiles queued or active` : ''].filter(Boolean).join(' · ');
+  const summary = document.getElementById('downloadSummary');
+  if (summary.textContent !== text) summary.textContent = text;
+
+  const missing = dlResources.filter(r => r.in_all !== false)
+    .map(r => [r, r.files.filter(f => !fileState[f.key].downloaded)])
+    .filter(([, pending]) => pending.length);
+  document.getElementById('downloadMissing').hidden = !missing.length;
+  const missingKey = JSON.stringify(missing.map(([r, pending]) => [r.id, pending.map(f => f.key)]));
+  if (missingKey !== dlMissingKey) {
+    dlMissingKey = missingKey;
+    document.getElementById('downloadMissingTitle').textContent =
+      `${missing.length} dataset${missing.length === 1 ? '' : 's'} with files still missing`;
+    document.getElementById('downloadMissingList').innerHTML = missing.map(([r, pending]) => {
+      const labels = pending.map(f => f.label).filter(Boolean);
+      const detail = labels.length === pending.length && labels.length <= 2 ? labels.join(', ')
+        : r.files.length > 1 ? `${pending.length}/${r.files.length} missing` : '';
+      return `<li><a href="#download-${r.group || r.id}"${r.group ? ` data-dl-jump="${r.id}"` : ''}>`
+        + `${escapeHtml(r.tab_label || r.title)}${detail ? ` <span>· ${escapeHtml(detail)}</span>` : ''}</a></li>`;
+    }).join('');
+  }
 }
+
+document.getElementById('downloadMissingList').addEventListener('click', e => {
+  const link = e.target.closest('[data-dl-jump]');
+  if (link) document.querySelector(`[data-dl-member="${link.dataset.dlJump}"]`)?.click();
+});
 
 async function loadCacheInfo() {
   try {
@@ -2767,7 +2930,12 @@ async function loadCacheInfo() {
 }
 document.getElementById('cacheClearBtn').addEventListener('click', async () => {
   if (!confirm('Delete every cached result? They will be computed again when needed.')) return;
-  await fetch('/api/cache/clear', { method: 'POST' });
+  const res = await fetch('/api/cache/clear', { method: 'POST' });
+  if (!res.ok) {
+    const data = await res.json();
+    alert(data.error || 'Could not clear the cache.');
+    return;
+  }
   loadCacheInfo();
 });
 loadCacheInfo();
@@ -2806,6 +2974,7 @@ function dlTabState(r) {
 function dlGroupCard(g) {
   const card = document.createElement('div');
   card.className = 'download-card group';
+  card.id = `download-${g.id}`;
   const pick = dlGroupPick(g);
   const tabs = g.members.map(r => `
     <button class="dl-tab${r.id === pick ? ' active' : ''}" data-dl-group="${g.id}" data-dl-member="${r.id}">
@@ -2835,7 +3004,9 @@ function dlGroupPick(g) {
 async function loadDownloads() {
   const listEl = document.getElementById('downloadList');
   try {
-    const resources = await fetch('/api/downloads').then(r => r.json());
+    const response = await fetch('/api/downloads');
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const resources = dlResources = await response.json();
     listEl.innerHTML = '';
     // alternatives (the two elevation sources) share one card with a sub-tab
     // each, so only one of them is plainly needed (user)
@@ -2844,7 +3015,7 @@ async function loadDownloads() {
     resources.forEach(r => {
       r.files.forEach(f => {
         fileState[f.key] = {
-          resource_id: r.id, label: f.label, size_bytes: f.size_bytes,
+          resource_id: r.id, in_all: r.in_all !== false, label: f.label, size_bytes: f.size_bytes,
           downloaded: f.downloaded, state: f.state,
         };
       });
@@ -2863,6 +3034,7 @@ async function loadDownloads() {
       if (row.single) {
         const card = document.createElement('div');
         card.className = 'download-card';
+        card.id = `download-${row.single.id}`;
         card.innerHTML = `<h3>${row.single.title}</h3>${dlBody(row.single)}`;
         listEl.appendChild(card);
       } else {
@@ -2870,10 +3042,10 @@ async function loadDownloads() {
       }
     });
     updateSummary();
-    if (Object.values(fileState).some(f => f.state && ['downloading', 'pending', 'extracting', 'retrying'].includes(f.state.status))) {
-      ensurePolling();
-    }
+    if (Object.values(fileState).some(f => !f.downloaded && DL_ACTIVE.has(f.state?.status))) ensurePolling();
   } catch (err) {
+    document.getElementById('downloadSummary').textContent = 'Could not check which files are ready.';
+    document.getElementById('downloadProgress').value = 0;
     listEl.innerHTML = '<div class="placeholder">Failed to load download list.</div>';
   }
 }
@@ -2899,12 +3071,14 @@ function listElClickDelegate() {
 }
 
 async function startDownload(resourceId, label) {
-  const keys = resourceId === 'all'
-    ? Object.keys(fileState)
-    : Object.keys(fileState).filter(k => fileState[k].resource_id === resourceId && (label == null || fileState[k].label === label));
+  const keys = Object.keys(fileState).filter(k => {
+    const f = fileState[k];
+    if (f.downloaded || DL_ACTIVE.has(f.state?.status)) return false;
+    return resourceId === 'all' ? f.in_all : f.resource_id === resourceId && (label == null || f.label === label);
+  });
+  if (!keys.length) return;
 
   keys.forEach(k => {
-    if (fileState[k].downloaded) return;
     fileState[k].state = { status: 'pending', bytes: 0, total: fileState[k].size_bytes, error: null };
     renderControl(k);
   });
@@ -2939,11 +3113,17 @@ function ensurePolling() {
 }
 
 async function pollStatus() {
+  if (dlPolling) return;
+  dlPolling = true;
   let status;
   try {
-    status = await fetch('/api/downloads/status').then(r => r.json());
+    const response = await fetch('/api/downloads/status', { cache: 'no-store' });
+    if (!response.ok) return;
+    status = await response.json();
   } catch (err) {
     return;
+  } finally {
+    dlPolling = false;
   }
   let anyActive = false;
   for (const key in fileState) {
@@ -2956,7 +3136,7 @@ async function pollStatus() {
     // A file still shown as active keeps the polling going, even if the
     // server hasn't reported it yet.
     const shown = fileState[key].state && fileState[key].state.status;
-    if (!fileState[key].downloaded && ['downloading', 'pending', 'extracting', 'retrying'].includes(shown)) anyActive = true;
+    if (!fileState[key].downloaded && DL_ACTIVE.has(shown)) anyActive = true;
   }
   updateSummary();
   dlRefreshTabs();
@@ -3797,6 +3977,7 @@ function stShowCountries(r) {
         <span class="name">${escapeHtml(c.name)}</span>
         <span class="st-count">${c.states.toLocaleString()} state${c.states === 1 ? '' : 's'}${c.mean_state_px ? ` &middot; ~${c.mean_state_px.toLocaleString()} px` : ''}</span>
       </div>
+      ${c.antarctic_only ? '<div class="hint">Antarctic claim boundaries are fixed.</div>' : `
       <select class="st-level" data-tag="${c.tag}">
         <option value="">Auto &mdash; ${stLevelLabel(auto)}</option>
         ${c.candidates.map(k => `<option value="${k.level}" ${c.override && c.level === k.level ? 'selected' : ''}>${stLevelLabel(k)}</option>`).join('')}
@@ -3818,6 +3999,7 @@ function stShowCountries(r) {
         <span class="hint" style="margin:0">px</span>
       </div>
       ${c.name_field === null ? `<div class="hint" style="margin:4px 0 0;color:var(--warn)" title="GADM has no name for any unit of this level in this country (all &quot;n.a.&quot;, &quot;Unknown&quot; or blank), so each state is named after the division above it.">GADM names no level-${c.level} unit here: states take their parent's name</div>` : ''}
+      `}
     </div>`;
   }).join('');
   list.querySelectorAll('.st-merge').forEach(box => box.addEventListener('change', () => {
@@ -4023,6 +4205,7 @@ function currentViewParams({ allowEmpty = false } = {}) {
     merge: document.getElementById('mergeAuto').checked ? '1' : '0',
     world: world ? '1' : '0',
     antarctica: document.getElementById('worldAntarctica').checked ? '1' : '0',
+    antarctic_claims: document.getElementById('antarcticClaims').checked && !document.getElementById('antarcticClaims').disabled ? '1' : '0',
     edges: document.getElementById('edgeBands').checked ? '1' : '0',
     edge_px: String(Math.min(10, Math.max(2, Math.round(Number(document.getElementById('edgeBandPx').value) || 4)))),
     crop: cropValue(),
@@ -4102,6 +4285,8 @@ function restoreView() {
   tick('mergeAuto', v.merge);
   tick('worldMap', v.world);
   tick('worldAntarctica', v.antarctica);
+  tick('antarcticClaims', v.antarctic_claims || '0');
+  refreshAntarcticOptions();
   tick('edgeBands', v.edges);
   set('edgeBandPx', v.edge_px);
   const cropParts = (v.crop || '').split(',').filter(s => s !== '');
@@ -4203,6 +4388,8 @@ function openCountryCard(country, x, y, pinned = false, returnFocus = null) {
   document.getElementById('countryInspectorName').textContent = country.name;
   document.getElementById('countryInspectorTag').textContent = country.tag;
   document.getElementById('countryInspectorColor').style.background = country.color;
+  document.getElementById('countryInspectorHide').hidden = country.tag === 'TNL';
+  document.getElementById('countryInspectorRemove').hidden = country.tag === 'TNL';
   refreshCountryCard();
   countryInspector.hidden = false;
   const w = countryInspector.offsetWidth, h = countryInspector.offsetHeight;
@@ -4394,7 +4581,7 @@ async function generate({ recolor = false } = {}) {
 
 function countryName(tag) {
   const c = allCountries.find(c => c.tag === tag);
-  return c ? c.name : tag;
+  return c ? c.name : tag === 'TNL' ? 'Terra Nullius' : tag;
 }
 
 // The countries the map on screen actually shows -- renderLegend is called
@@ -4403,7 +4590,7 @@ function countryName(tag) {
 let lastVisibleCountries = [];
 
 function changeCountryVisibility(country, remove) {
-  if (!country) return;
+  if (!country || country.tag === 'TNL') return;
   const { tag } = country;
   if (remove) {
     removedTags.add(tag);
@@ -4439,7 +4626,7 @@ function renderLegend(visibleCountries) {
         <button class="toggle-btn remove-btn" title="Remove this country: its land becomes sea on every tab">Remove</button>
       </span>
     `;
-    row.querySelector('.swatch').addEventListener('click', () => openColorEditor(c));
+    if (c.tag !== 'TNL') row.querySelector('.swatch').addEventListener('click', () => openColorEditor(c));
     const details = row.querySelector('.inspect-country-btn');
     details.addEventListener('click', () => {
       const box = details.getBoundingClientRect();
@@ -4447,6 +4634,11 @@ function renderLegend(visibleCountries) {
     });
     row.querySelector('.hide-btn').addEventListener('click', () => changeCountryVisibility(c, false));
     row.querySelector('.remove-btn').addEventListener('click', () => changeCountryVisibility(c, true));
+    if (c.tag === 'TNL') {
+      row.querySelector('.btns').hidden = true;
+      row.querySelector('.swatch').classList.remove('clickable');
+      row.querySelector('.swatch').title = 'Generated by Antarctic claim regions';
+    }
     legendList.appendChild(row);
   });
 
@@ -4488,9 +4680,16 @@ clearHiddenBtn.addEventListener('click', () => {
 });
 
 generateBtn.addEventListener('click', () => generate());
+function refreshAntarcticOptions() {
+  const world = document.getElementById('worldMap').checked;
+  const include = document.getElementById('worldAntarctica');
+  include.disabled = !world;
+  document.getElementById('antarcticClaims').disabled = world && !include.checked;
+}
+document.getElementById('worldAntarctica').addEventListener('change', refreshAntarcticOptions);
 document.getElementById('worldMap').addEventListener('change', () => {
   const world = document.getElementById('worldMap').checked;
-  document.getElementById('worldAntarctica').disabled = !world;
+  refreshAntarcticOptions();
   marginInput.disabled = world;  // the world map has no margin
   refreshCenterOptions();
 });
@@ -5155,6 +5354,185 @@ async function pollProgress() {
 }
 let rbTimer = setInterval(pollProgress, 1000);
 pollProgress();
+
+// ---------- runtime CPU (multi-core) & RAM limit controls ----------
+const rtMultiCore = document.getElementById('rtMultiCore');
+const rtMaxCores = document.getElementById('rtMaxCores');
+const rtCpuInfo = document.getElementById('rtCpuInfo');
+const rtRamLimit = document.getElementById('rtRamLimit');
+const rtMaxRamMb = document.getElementById('rtMaxRamMb');
+const rtRamInfo = document.getElementById('rtRamInfo');
+
+function renderRuntimeStatus(st) {
+  if (!st || !st.settings) return;
+  const s = st.settings;
+  rtMultiCore.checked = !!s.multi_core;
+  rtMaxCores.disabled = !s.multi_core;
+  rtMaxCores.max = st.total_cores || 256;
+  if (document.activeElement !== rtMaxCores) rtMaxCores.value = s.max_cores ?? 0;
+  rtCpuInfo.textContent = `${st.effective_cores}/${st.total_cores} workers`;
+
+  rtRamLimit.checked = !!s.ram_limit_enabled;
+  rtMaxRamMb.disabled = !s.ram_limit_enabled;
+  if (document.activeElement !== rtMaxRamMb) rtMaxRamMb.value = s.max_ram_mb ?? 0;
+  const rssGb = (st.rss_mb / 1024).toFixed(1);
+  if (st.effective_ram_mb) {
+    const capGb = (st.effective_ram_mb / 1024).toFixed(1);
+    rtRamInfo.textContent = `${rssGb}/${capGb} GB`;
+  } else {
+    rtRamInfo.textContent = `${rssGb} GB (no budget)`;
+  }
+}
+
+async function fetchRuntimeStatus() {
+  try {
+    const resp = await fetch('/api/runtime', { cache: 'no-store' });
+    if (resp.ok) renderRuntimeStatus(await resp.json());
+  } catch (e) { /* server busy/restarting */ }
+}
+
+async function saveRuntimeSettings() {
+  const payload = {
+    multi_core: rtMultiCore.checked,
+    max_cores: Math.max(0, parseInt(rtMaxCores.value || '0', 10) || 0),
+    ram_limit_enabled: rtRamLimit.checked,
+    max_ram_mb: Math.max(0, parseInt(rtMaxRamMb.value || '0', 10) || 0),
+  };
+  try {
+    const resp = await fetch('/api/runtime', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const out = await resp.json();
+    if (!resp.ok) { alert(out.error || 'Failed to apply CPU/RAM settings'); return; }
+    renderRuntimeStatus(out);
+  } catch (e) {
+    alert('Failed to save CPU/RAM settings: ' + e.message);
+  }
+}
+
+rtMultiCore.addEventListener('change', saveRuntimeSettings);
+rtMaxCores.addEventListener('change', saveRuntimeSettings);
+rtRamLimit.addEventListener('change', saveRuntimeSettings);
+rtMaxRamMb.addEventListener('change', saveRuntimeSettings);
+fetchRuntimeStatus();
+setInterval(() => { if (!document.hidden) fetchRuntimeStatus(); }, 4000);
+
+// ---------- Generate All (everything except the HOI4 mod export) ----------
+const genAllTopBtn = document.getElementById('generateAllTop');
+const genAllPanelBtn = document.getElementById('generateAllBtn');
+const genAllStatusEl = document.getElementById('genAllStatus');
+const genAllTopStatusEl = document.getElementById('genAllTopStatus');
+let genAllPoll = null;
+
+function setGenAllBusy(busy, labelText) {
+  for (const btn of [genAllTopBtn, genAllPanelBtn]) {
+    if (!btn) continue;
+    btn.disabled = busy;
+    btn.textContent = busy ? (labelText || 'Generating all...') : (btn === genAllTopBtn ? 'Generate All (no HOI4 mod)' : 'Generate All');
+  }
+}
+
+function setGenAllMessage(msg, isError = false) {
+  for (const el of [genAllTopStatusEl, genAllStatusEl]) {
+    el.style.display = msg ? 'block' : 'none';
+    el.style.color = isError ? '#ff6b6b' : '';
+    el.textContent = msg || '';
+  }
+}
+
+async function refreshAllTabsAfterGenAll(completed) {
+  const done = new Set(completed || []);
+  // Avoid another burst of simultaneous renders if the RAM/disk cache evicted
+  // some layers during the batch.
+  for (const [layer, render] of [['countries', generate], ['rivers', rvRender], ['heightmap', hmRender],
+      ['cities', ctRender], ['terrain', trRender], ['states', stRender], ['provinces', pvRender],
+      ['strategic', srRender]]) {
+    if (done.has(layer)) {
+      try { await render(); } catch (e) { /* each tab shows its own error */ }
+    }
+  }
+}
+
+async function startGenerateAll() {
+  saveView();
+  let params;
+  try {
+    params = fullRunQuery();
+  } catch (err) {
+    setGenAllMessage(err.message, true);
+    alert(err.message);
+    return;
+  }
+  const eezOn = document.getElementById('eezShow')?.checked;
+  const eezValue = document.getElementById('eezOpacity')?.value;
+  if (eezOn) {
+    const eezOpacity = Math.min(100, Math.max(1, Number(eezValue) || 35));
+    params.set('eez', '1');
+    params.set('eez_opacity', String(eezOpacity / 100));
+  }
+  setGenAllBusy(true, 'Generating all...');
+  setGenAllMessage('Generating all tabs (excluding HOI4 mod export)...');
+
+  try {
+    const resp = await fetch(`/api/generate_all?${params}`, { method: 'POST' });
+    const out = await resp.json();
+    if (!resp.ok) {
+      setGenAllBusy(false);
+      setGenAllMessage(out.error || 'Failed to start Generate All', true);
+      alert(out.error || 'Failed to start Generate All');
+      return;
+    }
+  } catch (e) {
+    setGenAllBusy(false);
+    setGenAllMessage('Failed to start Generate All: ' + e.message, true);
+    return;
+  }
+
+  watchGenerateAll();
+}
+
+function watchGenerateAll() {
+  if (genAllPoll) return;
+  async function tick() {
+    try {
+      const res = await fetch('/api/generate_all/status', { cache: 'no-store' });
+      if (!res.ok) throw new Error('Could not read generation status.');
+      const job = await res.json();
+      if (job.state === 'running') {
+        const elapsed = Math.round(Date.now() / 1000 - (job.started || Date.now() / 1000));
+        setGenAllBusy(true, `Generating: ${job.step || '...'} (${elapsed}s)`);
+        setGenAllMessage(`Running: ${job.step || '...'} (${elapsed} s)`);
+        genAllPoll = setTimeout(tick, 1000);
+        return;
+      }
+      fetchRuntimeStatus();
+      if (job.state === 'error') {
+        setGenAllMessage('Generate All failed: ' + (job.error || 'unknown error'), true);
+      } else if (job.state === 'done') {
+        const skipTxt = job.skipped?.length ? ` | Skipped: ${job.skipped.join(', ')}` : '';
+        const warnTxt = job.warnings?.length ? ` | Warnings: ${job.warnings.join('; ')}` : '';
+        setGenAllMessage(`Generated ${job.completed.length} layers in ${job.seconds} s${skipTxt}${warnTxt}.`);
+        setGenAllBusy(true, 'Refreshing previews…');
+        await refreshAllTabsAfterGenAll(job.completed);
+      }
+      genAllPoll = null;
+      setGenAllBusy(false);
+    } catch (e) {
+      genAllPoll = setTimeout(tick, 2000);
+    }
+  }
+  genAllPoll = setTimeout(tick, 0);
+}
+
+genAllTopBtn?.addEventListener('click', startGenerateAll);
+genAllPanelBtn?.addEventListener('click', startGenerateAll);
+// Reattach after a reload only if a job is still running.
+fetch('/api/generate_all/status', { cache: 'no-store' })
+  .then(res => res.json())
+  .then(job => { if (job.state === 'running') watchGenerateAll(); })
+  .catch(() => {});
 </script>
 </body>
 </html>

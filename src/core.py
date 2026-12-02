@@ -42,6 +42,9 @@ from scipy import ndimage
 from scipy.spatial import cKDTree
 from scipy.spatial.distance import cdist
 
+import antarctica
+import runtime_limits
+
 # --------------------------------------------------------------------------
 # Configuration
 # --------------------------------------------------------------------------
@@ -1648,6 +1651,12 @@ def assign_colors(geometries: dict) -> dict:
         used.add(rgb)
         colors[tag] = rgb
 
+    # The synthetic unclaimed Antarctic country doesn't have GADM geometry.
+    rgb = antarctica.TERRA_RGB
+    while rgb in used:
+        rgb = ((rgb[0] + 1) % 256, rgb[1], rgb[2])
+    colors[antarctica.TERRA_TAG] = rgb
+
     _color_cache = colors
     return colors
 
@@ -2280,7 +2289,7 @@ def render_map(tags, projection_id: str, margin_percent: float = DEFAULT_MARGIN_
                 color_config=None, merge_autonomous=False, center_tag=None, world=False,
                 include_antarctica=False, edge_bands=False, edge_band_px=EDGE_BAND_PX_DEFAULT, excluded_subdivisions=None,
                 included_subdivisions=None, double_size=False, sea_level_m=0, removed_tags=None,
-                crop=None):  # HISTORICAL (shelved, see historical.py): add historical=None
+                 crop=None, antarctic_claims=False):  # HISTORICAL (shelved, see historical.py): add historical=None
     """Render the map; returns (PIL image, meta dict). `land_sea` is a
     Land/Sea settings dict (see LAND_SEA_DEFAULTS); None loads the saved
     settings (land_sea_settings.json). `color_config` is a colour
@@ -2291,6 +2300,7 @@ def render_map(tags, projection_id: str, margin_percent: float = DEFAULT_MARGIN_
     symmetric frame); `world` frames the whole world (tags may be empty),
     with no margin, the edge in the Bering Strait unless `center_tag` is
     given, and Antarctica left out unless `include_antarctica`.
+    `antarctic_claims` enables the alternate ownership of Antarctic land.
     `edge_bands` adds the HOI4 edge bands, each `edge_band_px` wide
     (left: sea, unowned land, sea; right: sea) -- see _edge_band_masks. `excluded_subdivisions` lists GADM
     level-1 or level-2 ids ("USA.12_1" = Hawaii, "GBR.3.27_1" = the Shetland
@@ -2321,7 +2331,7 @@ def render_map(tags, projection_id: str, margin_percent: float = DEFAULT_MARGIN_
                                               excluded_subdivisions=excluded_subdivisions,
                                               included_subdivisions=included_subdivisions,
                                               double_size=double_size, sea_level_m=sea_level_m,
-                                              crop=crop)
+                                              crop=crop, antarctic_claims=antarctic_claims)
                                               # HISTORICAL (shelved, see historical.py): historical=historical
     return image, meta
 
@@ -2345,7 +2355,7 @@ def render_map_detailed(tags, projection_id: str, margin_percent: float = DEFAUL
                         progress=print, color_config=None, merge_autonomous=False, center_tag=None,
                         world=False, include_antarctica=False, edge_bands=False, edge_band_px=EDGE_BAND_PX_DEFAULT,
                         excluded_subdivisions=None, included_subdivisions=None, double_size=False,
-                        sea_level_m=0, removed_tags=None, crop=None, _frame_drop=None):  # HISTORICAL (shelved, see historical.py): historical=None
+                        sea_level_m=0, removed_tags=None, crop=None, _frame_drop=None, antarctic_claims=False):
     """render_map, plus the Land/Sea debug masks (None when strait fixing
     is off) as a third return value.
 
@@ -2955,7 +2965,7 @@ def render_map_detailed(tags, projection_id: str, margin_percent: float = DEFAUL
                 edge_bands=edge_bands, edge_band_px=edge_band_px,
                 excluded_subdivisions=excluded_subdivisions, included_subdivisions=included_subdivisions,
                 double_size=double_size, sea_level_m=sea_level_m, removed_tags=removed_tags,
-                crop=crop_asked, _frame_drop=drop2)  # the ask, not the balanced crop: it is reported
+                 crop=crop_asked, _frame_drop=drop2, antarctic_claims=antarctic_claims)
 
     # Forced crop (user): cut whole 256 px bands off the chosen borders, as
     # the last thing the render does. Taken here, after every land/sea step
@@ -3040,12 +3050,24 @@ def render_map_detailed(tags, projection_id: str, margin_percent: float = DEFAUL
     # the metres of water now over it (None when the rise is off) -- the
     # population there is lost (states.py) and the bathymetry has no
     # soundings for it (drowned_depth_m).
+    view = {"projection": projection_id, "center": central_meridian, "win_xmin": win_xmin,
+            "win_ymin": win_ymin, "scale": scale, "width": out_w, "height": out_h}
+    claim_ids = None
+    if antarctic_claims and "ATA" in visible:
+        claim_ids = antarctica.paint_claims(canvas, view, colors)
+        if claim_ids is not None:
+            if not (canvas == colors["ATA"]).all(axis=2).any():
+                visible.remove("ATA")
+            visible = list(set(visible) | {antarctica.SECTORS[i - 1].tag for i in np.unique(claim_ids) if i})
+    country_rgb = {t: tuple(int(v) for v in colors[owner(t)]) for t in geometries if t in colors}
+    if antarctica.TERRA_TAG in visible:
+        country_rgb[antarctica.TERRA_TAG] = colors[antarctica.TERRA_TAG]
     debug = dict(debug or {}, to_px=to_px, lakes=lake_final, lakes_drawn=lakes_drawn, hidden_land=hidden_land,
-                 edge_land=edge_land, drowned=drowned, drowned_depth=drowned_depth,
-                 sea_level_m=sea_level_report.get("sea_level_m"),
-                 country_rgb={t: tuple(int(v) for v in colors[owner(t)]) for t in geometries if t in colors},
-                 view={"projection": projection_id, "center": central_meridian, "win_xmin": win_xmin,
-                       "win_ymin": win_ymin, "scale": scale, "width": out_w, "height": out_h})
+                  edge_land=edge_land, drowned=drowned, drowned_depth=drowned_depth,
+                  sea_level_m=sea_level_report.get("sea_level_m"),
+                  country_rgb=country_rgb, view=view)
+    if claim_ids is not None:
+        debug["antarctic_claim_ids"] = claim_ids
     land_sea_report["separation"] = separation_report
     land_sea_report["lakes"] = lakes_report
     land_sea_report["sea_level"] = sea_level_report
@@ -3076,6 +3098,7 @@ def render_map_detailed(tags, projection_id: str, margin_percent: float = DEFAUL
         "center_country": center_tag,
         "world": bool(world),
         "include_antarctica": bool(include_antarctica),
+        "antarctic_claims": bool(antarctic_claims),
         "edge_bands": edge_bands,
         "edge_band_px": edge_band_px,
         "sea_level_m": sea_level_m,
@@ -3084,7 +3107,8 @@ def render_map_detailed(tags, projection_id: str, margin_percent: float = DEFAUL
         "included_subdivisions": sorted(g for inc in sub_included.values() for g in inc),
         "autonomous_territories": {c: p for c, p in palettes.AUTONOMOUS_PARENT.items() if c in geometries},
         "visible_countries": [
-            {"tag": t, "name": geometries[t]["name"], "color": rgb_to_hex(colors[t])}
+            {"tag": t, "name": antarctica.TERRA_NAME if t == antarctica.TERRA_TAG else geometries[t]["name"],
+             "color": rgb_to_hex(colors[t])}
             for t in sorted(visible)
         ],
         "land_sea": land_sea_report,
@@ -4609,7 +4633,7 @@ def build_river_borders(geometries: dict, index, progress=print) -> dict:
             bt.append(np.full(len(ei), ti, np.int32))
             bring.append(np.full(len(ei), ri, np.int32))
     bv, bt, bring, bidx, bcum = map(np.concatenate, (bv, bt, bring, bidx, bcum))
-    d, nn = cKDTree(bv).query(bv, k=12, workers=-1)
+    d, nn = cKDTree(bv).query(bv, k=12, workers=runtime_limits.cpu_workers())
     other = bt[nn]
     ok = other != bt[:, None]
     first = np.argmax(ok, axis=1)
@@ -4622,7 +4646,7 @@ def build_river_borders(geometries: dict, index, progress=print) -> dict:
     r_start = np.concatenate([[0], np.cumsum(r_n)])
     r_pos = np.repeat(np.arange(len(segs)), r_n)
     tree_r = cKDTree(_lonlat_to_xyz(r_lonlat))
-    dr, nr = tree_r.query(bv, workers=-1)
+    dr, nr = tree_r.query(bv, workers=runtime_limits.cpu_workers())
     dr *= EARTH_RADIUS
     term = river_terminals(index)
     progress(f"  {len(segs):,} river segments >= {RB_MIN_DISCHARGE:g} m3/s ({time.time() - t0:.0f}s)")

@@ -33,6 +33,8 @@ def main():
                          help="Draw autonomous territories (Aland, Faroe, Greenland, Hong Kong, ...) as part of their country")
     parser.add_argument("--world", action="store_true", help="Frame the whole world (tags optional)")
     parser.add_argument("--antarctica", action="store_true", help="World map: include Antarctica")
+    parser.add_argument("--antarctic-claims", action="store_true",
+                        help="Divide Antarctic land by claims and give unclaimed land to Terra Nullius")
     parser.add_argument("--center", default=None, help="Country tag to centre the map on (default: auto)")
     parser.add_argument("--edge-bands", action="store_true",
                         help="HOI4 edge bands: left sea + unowned land + sea, right sea")
@@ -65,7 +67,8 @@ def main():
                                    land_sea={"fix_straits": False} if args.no_straits else None,
                                    merge_autonomous=args.merge_autonomous,
                                    world=args.world, center_tag=args.center,
-                                   include_antarctica=args.antarctica, edge_bands=args.edge_bands, edge_band_px=args.edge_band_px,
+                                   include_antarctica=args.antarctica, antarctic_claims=args.antarctic_claims,
+                                   edge_bands=args.edge_bands, edge_band_px=args.edge_band_px,
                                    excluded_subdivisions=args.exclude_subdivisions,
                                    included_subdivisions=args.include_subdivisions,
                                    double_size=args.double_size, sea_level_m=args.sea_level,

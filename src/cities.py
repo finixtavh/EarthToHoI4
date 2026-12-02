@@ -95,9 +95,11 @@ from PIL import Image, ImageDraw, ImageFont
 from scipy import ndimage
 from scipy.spatial import cKDTree
 
+import antarctica
 import antarctic_bases
 import city_names
 import core
+import runtime_limits
 
 CITIES_CSV_PATH = core.DATA_DIR / "cities" / "cities1000.csv"
 
@@ -170,11 +172,12 @@ CITY_LIMITS = {"target": (0, 100_000), "min_population": (0, 100_000_000), "clas
 MAX_COUNT_PER_COUNTRY = 100_000
 
 _index = None
+_index_key = None
 _index_lock = threading.Lock()
 
 
 def available() -> bool:
-    return CITIES_CSV_PATH.exists() or antarctic_bases.available()
+    return CITIES_CSV_PATH.exists() or bool(antarctic_bases.BUILTIN_BASES)
 
 
 # Merging a city's parts (Paris's arrondissements and quartiers, Warsaw's
@@ -260,16 +263,26 @@ def _urban_areas(pop, country, lon, lat):
     return urban_of
 
 
-def load_city_index(path: Path = CITIES_CSV_PATH):
+def load_city_index(path: Path | None = None):
     """The GeoNames CSV (Opendatasoft export, `;`-separated) as arrays,
     memoized (~2 s), sorted most populated first: name, alternate names,
     feature code, ISO2 country,
     continent code, population, lon, lat, and "parts" (how many places were
     merged into each, _merge_city_parts). Excluded feature codes, places
     without a continent (Antarctic islands) and merged parts are dropped."""
-    global _index
+    global _index, _index_key
+    path = CITIES_CSV_PATH if path is None else path
+
+    def signature(p):
+        try:
+            st = p.stat()
+            return p, st.st_mtime_ns, st.st_size
+        except OSError:
+            return p, None, None
+
     with _index_lock:
-        if _index is not None:
+        key = tuple(signature(p) for p in (path, *antarctic_bases.source_paths()))
+        if _index is not None and _index_key == key:
             return _index
         recs = []
         if path.exists():
@@ -334,6 +347,7 @@ def load_city_index(path: Path = CITIES_CSV_PATH):
             if isinstance(v, np.ndarray):
                 _index[k] = v[order]
         _index["urban_of"] = _urban_areas(_index["population"], _index["country"], _index["lon"], _index["lat"])
+        _index_key = key
         return _index
 
 
@@ -386,7 +400,7 @@ def _mean_nn(pts) -> float:
     fewer than 2)."""
     if len(pts) < 2:
         return float("inf")
-    return float(cKDTree(pts).query(pts, k=2)[0][:, 1].mean())
+    return float(cKDTree(pts).query(pts, k=2, workers=runtime_limits.cpu_workers(len(pts)))[0][:, 1].mean())
 
 
 def _apportion(total: int, weights) -> np.ndarray:
@@ -437,7 +451,8 @@ def _isolated_one(pts, radius: float):
         mid = (lo + hi) // 2
         rec(lo, mid)
         rec(mid, hi)
-        d, _i = cKDTree(pts[lo:mid]).query(pts[mid:hi], distance_upper_bound=radius)
+        d, _i = cKDTree(pts[lo:mid]).query(pts[mid:hi], distance_upper_bound=radius,
+                                          workers=runtime_limits.cpu_workers(hi - mid))
         out[mid:hi] &= ~(d < radius)
 
     rec(0, n)
@@ -600,12 +615,16 @@ def _classes(pop, limits, k: int):
         cls = np.ones(len(pop), dtype=np.int64)
     else:
         cls = 1 + (pop[:, None] < limits[None, :] * (1 - 1e-9)).sum(axis=1).astype(np.int64)
+    return cls, _class_bounds(pop, cls, k)
+
+
+def _class_bounds(pop, cls, k):
     bounds = []
     for c in range(1, k + 1):
         p = pop[cls == c]
         bounds.append({"class": c, "count": int(len(p)),
                        "min_pop": int(p.min()) if len(p) else None, "max_pop": int(p.max()) if len(p) else None})
-    return cls, bounds
+    return bounds
 
 
 def _star_sprite(size: int, color) -> Image.Image:
@@ -626,6 +645,8 @@ def _star_sprite(size: int, color) -> Image.Image:
 
 
 def _country_name(tag: str) -> str:
+    if tag == antarctica.TERRA_TAG:
+        return antarctica.TERRA_NAME
     g = core.load_geometries(progress=lambda *a: None)
     return g[tag]["name"] if tag in g else tag
 
@@ -726,7 +747,7 @@ def render_cities(image: Image.Image, debug, settings=None):
     out = np.empty_like(arr)
     out[:] = LAND_COLOR
     out[water] = WATER_COLOR
-    report = {"settings": s, "available": available(),
+    report = {"settings": s, "available": available(), "geonames_available": CITIES_CSV_PATH.exists(),
               "continents": [{"code": c, "name": n, "in_view": 0, "selected": 0} for c, n in CONTINENTS],
               "class_colors": [core.rgb_to_hex(CLASS_COLORS[i]) for i in range(s["classes"])],
               "land_color": core.rgb_to_hex(LAND_COLOR), "water_color": core.rgb_to_hex(WATER_COLOR), "cities": []}
@@ -747,7 +768,7 @@ def render_cities(image: Image.Image, debug, settings=None):
         base_ok = idx["base_type"] == "permanent"
     else:
         base_ok = is_base
-    pop_ok = (idx["population"] >= s["min_population"]) | base_ok
+    pop_ok = np.where(is_base, base_ok, idx["population"] >= s["min_population"])
     cand = np.flatnonzero((ix >= 0) & (ix < w) & (iy >= 0) & (iy < h) & pop_ok)
     ix, iy = ix[cand], iy[cand]
     # On a visible country's land, or moved onto it from up to SNAP_PX away.
@@ -950,7 +971,7 @@ def render_cities(image: Image.Image, debug, settings=None):
         pop = idx["population"][sel]
         if info["code"] == "an":
             cls = np.full(len(sel), s["classes"], dtype=np.int64)
-            _, bounds = _classes(pop, _class_limits(pop, s["classes"], s["class_method"]), s["classes"])
+            bounds = _class_bounds(pop, cls, s["classes"])
         else:
             cls, bounds = _classes(pop, limits, s["classes"])
         nn = _mean_nn(main_pts)
@@ -996,7 +1017,8 @@ def render_cities(image: Image.Image, debug, settings=None):
     report["names"] = dict(city_names.build_status(), labels=s["labels"], placed=0, unplaced=0)
     labels = {}
     if chosen:
-        names = city_names.load_names(lambda: idx["id"].tolist(), CITIES_CSV_PATH)
+        names = (city_names.load_names(lambda: idx["id"][~is_base].tolist(), CITIES_CSV_PATH)
+                 if np.any(~is_base[sel]) else None)
         report["names"].update(city_names.build_status())
         for i in range(len(sel)):
             j = int(sel[i])

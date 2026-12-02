@@ -107,6 +107,7 @@ licences, which also apply to the maps and mods you make with them:
 | [GeoNames](https://www.geonames.org) | Cities, names, country info | CC BY 4.0 |
 | [Marine Regions World EEZ v12](https://www.marineregions.org) | Exclusive economic zones | CC BY 4.0 |
 | [Natural Earth 1:10m marine areas v5.1.0](https://www.naturalearthdata.com/) | Sea names and geographic sea regions (bundled 0.05° atlas) | Public domain |
+| [COMNAP 2024 Antarctic Facilities archive](https://github.com/PolarGeospatialCenter/comnap-antarctic-facilities) (optional) | Research stations | Educational and non-commercial use only; cite COMNAP 2024 |
 | [JRC GHS-POP / GHS-DUC](https://ghsl.jrc.ec.europa.eu) | Population, density | CC BY 4.0 |
 | ERA5 monthly climate normals, via the [World Bank Climate Change Knowledge Portal](https://climateknowledgeportal.worldbank.org) | Weather of strategic regions | CC BY 4.0 |
 | [flagcdn.com](https://flagcdn.com) | Country flags | Free to use |
